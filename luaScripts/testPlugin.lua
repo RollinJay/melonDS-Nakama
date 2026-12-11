@@ -6,22 +6,15 @@ AddGameCode(0xFFFFFFFF) --gamecode 0xFFFFFFFF means *any* game
 
 local hudScale = 5
 local aspectRatio = 1.0
-local HUDShape = Push2DShapeData(ShapeBuilder2D:square()
+-- The bottom screen, as a small map in a corner of the top one
+local MiniMapShape = Push2DShapeData(ShapeBuilder2D:square()
     :fromBottomScreen()
     :fromPosition(0,0)
     :withSize(256,192)
     :placeAtCorner(_corner.TopLeft)
-    :sourceScale(1.5)
-    :hudScale(hudScale)
-    :build(aspectRatio)
-)
-local MiniMapShape = Push2DShapeData(ShapeBuilder2D:square()
-    :fromPosition(0,0)
-    :withSize(256,192)
-    :placeAtCorner(_corner.TopLeft)
-    :sourceScale(0.75)
+    :sourceScale(0.5)
     :fadeBorderSize(0,0,2.5,2.5)
-    :opacity(0.66)
+    :opacity(0.85)
     :hudScale(hudScale)
     :build(aspectRatio)
 )
@@ -34,8 +27,10 @@ local Screen3D  = Push3DShapeData(ShapeBuilder3D:square()
     :build(aspectRatio)
 )
 
--- Set current shapes that should be loaded
-Set2DShapes{MiniMapShape,HUDShape}
+-- Set current shapes that should be loaded:
+-- Set2DShapes for parts of the top screen's 2D layers, Set3DShapes for its 3D
+-- polygons, and SetCompositionShapes for parts of either screen's final image
+SetCompositionShapes{MiniMapShape}
 Set3DShapes{Screen3D}
 
 --Update Game scene to signal the shader to update
@@ -45,10 +40,10 @@ local miniMapIsup = true
 function toggleMiniMap() --Function to toggle showing the bottom Screen as a miniMap
     miniMapIsup = not miniMapIsup 
     if miniMapIsup then
-        Set2DShapes{MiniMapShape,HUDShape}
+        SetCompositionShapes{MiniMapShape}
         SetGameScene(3)
     else
-        Set2DShapes{HUDShape}
+        SetCompositionShapes{}
         SetGameScene(2)
     end
 end

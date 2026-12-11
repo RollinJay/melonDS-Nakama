@@ -505,44 +505,37 @@ AddLuaFunction(Lua_Push3DShapeData,Push3DShapeData);
 // }
 // AddLuaFunction(Lua_GetCurrentAspectRatio,GetCurrentAspectRatio);
 
-int Lua_Set2DShapes(lua_State* L)
+// The list of shape indexes given as the first argument
+std::vector<int> getShapeList(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
     std::vector<int> shapes;
-    int shapeNum = 1;
-    lua_pushnumber(L,shapeNum++);
-    lua_gettable(L,-2);
-    //Pull list of shape index from lua
-    while(lua_isinteger(L,-1)){
-        shapes.push_back(lua_tointeger(L,-1));
-        lua_pop(L,1);
-        lua_pushnumber(L,shapeNum++);
-        lua_gettable(L,-2);
+    for (int i = 1; lua_geti(L, 1, i), lua_isinteger(L, -1); i++)
+    {
+        shapes.push_back(lua_tointeger(L, -1));
+        lua_pop(L, 1);
     }
-    lua_pop(L,2);
-    int isgood = Plugins::Set2DShapes(shapes);
-    lua_pushinteger(L,isgood);
+    lua_pop(L, 1);
+    return shapes;
+}
+
+int Lua_Set2DShapes(lua_State* L)
+{
+    lua_pushinteger(L, Plugins::Set2DShapes(getShapeList(L)));
     return 1;//Returns succsess of SetShapes
 }
 AddLuaFunction(Lua_Set2DShapes,Set2DShapes);
 
+int Lua_SetCompositionShapes(lua_State* L)
+{
+    lua_pushinteger(L, Plugins::SetCompositionShapes(getShapeList(L)));
+    return 1;//Returns succsess of SetShapes
+}
+AddLuaFunction(Lua_SetCompositionShapes,SetCompositionShapes);
+
 int Lua_Set3DShapes(lua_State* L)
 {
-    luaL_checktype(L, 1, LUA_TTABLE);
-    std::vector<int> shapes;
-    int shapeNum = 1;
-    lua_pushnumber(L,shapeNum++);
-    lua_gettable(L,-2);
-    //Pull list of shape index from lua
-    while(lua_isinteger(L,-1)){
-        shapes.push_back(lua_tointeger(L,-1));
-        lua_pop(L,1);
-        lua_pushnumber(L,shapeNum++);
-        lua_gettable(L,-2);
-    }
-    lua_pop(L,2);
-    int isgood = Plugins::Set3DShapes(shapes);
-    lua_pushinteger(L,isgood);
+    lua_pushinteger(L, Plugins::Set3DShapes(getShapeList(L)));
     return 1;//Returns succsess of SetShapes
 }
 AddLuaFunction(Lua_Set3DShapes,Set3DShapes);

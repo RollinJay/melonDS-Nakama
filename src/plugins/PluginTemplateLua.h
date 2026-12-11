@@ -13,6 +13,7 @@ int Push2DShape(ShapeData2D shape);
 int Push3DShape(ShapeData3D shape);
 int Set2DShapes(std::vector<int> shapes);
 int Set3DShapes(std::vector<int> shapes);
+int SetCompositionShapes(std::vector<int> shapes);
 void resetShapeBuffers();
 void addGameCode(u32 gameCode);
 void clearGameCodes();

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstring>
 #include <mutex>
 
 #define ASPECT_RATIO_ADDRESS_US      0
@@ -73,21 +75,35 @@ int Push2DShape(ShapeData2D shape){
     return _2DShapeBuffer.size()-1;
 }
 
-static std::vector<ShapeData2D> Current2DShapes;
-int Set2DShapes(std::vector<int> shapes){
+template<typename T>
+static int selectShapes(const std::vector<T>& buffer, const std::vector<int>& indexes, std::vector<T>& current)
+{
     std::lock_guard<std::mutex> lock(luaMutex);
-    Current2DShapes.clear();
-    for (int const& index: shapes){
-        if (index<_2DShapeBuffer.size() and index>=0){
-            Current2DShapes.push_back(_2DShapeBuffer[index]);
-        } else {
-            Current2DShapes.clear();
-            printf("2DShape Index not found..."); // This can happen if the lua script uses an invalid index by mistake 
+    current.clear();
+    for (int index : indexes) {
+        if (index < 0 || index >= (int)buffer.size()) {
+            // This can happen if the lua script uses an invalid index by mistake
             //TODO: throw error to LUA console...
+            printf("Shape index %d not found...\n", index);
+            current.clear();
             return -1;
         }
+        current.push_back(buffer[index]);
     }
     return 0;
+}
+
+// parts of the top screen's 2D layers
+static std::vector<ShapeData2D> Current2DShapes;
+int Set2DShapes(std::vector<int> shapes){
+    return selectShapes(_2DShapeBuffer, shapes, Current2DShapes);
+}
+
+// parts of either screen's final image, drawn over the top screen: the only
+// ones that can come from the bottom screen
+static std::vector<ShapeData2D> CurrentCompositionShapes;
+int SetCompositionShapes(std::vector<int> shapes){
+    return selectShapes(_2DShapeBuffer, shapes, CurrentCompositionShapes);
 }
 
 static std::vector<ShapeData3D> _3DShapeBuffer;
@@ -99,25 +115,14 @@ int Push3DShape(ShapeData3D shape){
 
 static std::vector<ShapeData3D> Current3DShapes;
 int Set3DShapes(std::vector<int> shapes){
-    std::lock_guard<std::mutex> lock(luaMutex);
-    Current3DShapes.clear();
-    for (int const& index: shapes){
-        if (index<_3DShapeBuffer.size() and index>=0){
-            Current3DShapes.push_back(_3DShapeBuffer[index]);
-        } else {
-            Current3DShapes.clear();
-            printf("3DShape Index not found..."); // This can happen if the lua script uses an invalid index by mistake 
-            //TODO: throw error to LUA console...
-            return -1;
-        }
-    }
-    return 0;
+    return selectShapes(_3DShapeBuffer, shapes, Current3DShapes);
 }
 
 void resetShapeBuffers(){
     std::lock_guard<std::mutex> lock(luaMutex);
     Current3DShapes.clear();
     Current2DShapes.clear();
+    CurrentCompositionShapes.clear();
     _3DShapeBuffer.clear();
     _2DShapeBuffer.clear();
 }
@@ -133,7 +138,8 @@ int PluginTemplateLua::renderer_gameSceneState(){
 
 std::vector<ShapeData2D> PluginTemplateLua::renderer_composition()
 {
-    auto shapes = std::vector<ShapeData2D>();
+    std::lock_guard<std::mutex> lock(luaMutex);
+    std::vector<ShapeData2D> shapes = CurrentCompositionShapes;
     return shapes;
 }
 
@@ -147,6 +153,29 @@ std::vector<ShapeData3D> PluginTemplateLua::renderer_topScreen_3DShapes() {
     std::lock_guard<std::mutex> lock(luaMutex);
     std::vector<ShapeData3D> shapes = Current3DShapes;
     return shapes;
+}
+
+// Whether two shapes are the same, but for how scripts and C++ round numbers
+template<typename T>
+static bool sameShape(const T& a, const T& b)
+{
+    static_assert(sizeof(T) % 4 == 0);
+    const int count = sizeof(T) / 4;
+    u32 wordsA[count], wordsB[count];
+    float floatsA[count], floatsB[count];
+    memcpy(wordsA, &a, sizeof(T)); memcpy(floatsA, &a, sizeof(T));
+    memcpy(wordsB, &b, sizeof(T)); memcpy(floatsB, &b, sizeof(T));
+    for (int i = 0; i < count; i++) {
+        if (wordsA[i] != wordsB[i] && !(std::abs(floatsA[i] - floatsB[i]) < 0.001f * std::max(1.0f, std::abs(floatsA[i])))) {
+            return false;
+        }
+        // small integers are tiny numbers when they are read as a float
+        bool isInteger = std::abs(floatsA[i]) < 1e-30f && std::abs(floatsB[i]) < 1e-30f;
+        if (isInteger && wordsA[i] != wordsB[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 int run_ShapeBuilderTests(){
@@ -294,8 +323,7 @@ int run_ShapeBuilderTests(){
         }
         ShapeData2D cppShape = shapes[i];
         ShapeData2D luaShape = _2DShapeBuffer[i];
-        int cmpr = memcmp(&cppShape, &luaShape, sizeof(ShapeData2D));
-        if (cmpr!=0){
+        if (!sameShape(cppShape, luaShape)){
             printf("2DShapeBuilder Test number %i failed...\n",i);
             allGood = -1;
         }
@@ -425,8 +453,7 @@ int run_ShapeBuilderTests(){
         }
         ShapeData3D cppShape = shapes3D[i];
         ShapeData3D luaShape = _3DShapeBuffer[i];
-        int cmpr = memcmp(&cppShape, &luaShape, sizeof(ShapeData3D));
-        if (cmpr!=0){
+        if (!sameShape(cppShape, luaShape)){
             printf("3DShapeBuilder Test number %i failed...\n",i);
             allGood = -1;
         }
