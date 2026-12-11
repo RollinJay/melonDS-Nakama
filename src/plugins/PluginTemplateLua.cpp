@@ -1,5 +1,9 @@
 #include "PluginTemplateLua.h"
 
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+
 #define ASPECT_RATIO_ADDRESS_US      0
 #define ASPECT_RATIO_ADDRESS_EU      0
 #define ASPECT_RATIO_ADDRESS_JP      0
@@ -21,36 +25,35 @@ PluginTemplateLua::PluginTemplateLua(u32 gameCode)
     hudToggle();
 }
 
+// scripts run on the interface's thread, and the plugin on the emulation's
+static std::mutex luaMutex;
+
 static std::vector<u32> luaGameCodes;
 void addGameCode(u32 gameCode)
 {
+    std::lock_guard<std::mutex> lock(luaMutex);
     luaGameCodes.push_back(gameCode);
-    printf("Codes Size:%i\n",luaGameCodes.size());
 }
 
 void clearGameCodes()
 {
-    printf("Clearing Codes!\n");
+    std::lock_guard<std::mutex> lock(luaMutex);
     luaGameCodes.clear();
 }
 
 bool checkGameCodes(u32 gameCode)
 {
-    printf("Test: %i\n",gameCode);
-    if (luaGameCodes.size() == 0) {
-        printf("No Codes\n");
+    std::lock_guard<std::mutex> lock(luaMutex);
+    if (luaGameCodes.empty()) {
         return false;
     }
     if (luaGameCodes[0] == 0xFFFFFFFF) {
-        printf("All Codes\n");
         return true; // GameCode "0xFFFFFFFF" means any game
     }
-    bool found = std::find(std::begin(luaGameCodes), std::end(luaGameCodes), gameCode) != std::end(luaGameCodes);
-    printf("Found: %i\n",found);
-    return found;
+    return std::find(luaGameCodes.begin(), luaGameCodes.end(), gameCode) != luaGameCodes.end();
 }
 
-static int luaGameScene;
+static std::atomic<int> luaGameScene {0};
 
 int PluginTemplateLua::detectGameScene()
 {
@@ -65,12 +68,14 @@ int PluginTemplateLua::detectGameScene()
 static std::vector<ShapeData2D> _2DShapeBuffer;
 //Push shape data onto the global BuiltShapes array
 int Push2DShape(ShapeData2D shape){
+    std::lock_guard<std::mutex> lock(luaMutex);
     _2DShapeBuffer.push_back(shape);
     return _2DShapeBuffer.size()-1;
 }
 
 static std::vector<ShapeData2D> Current2DShapes;
 int Set2DShapes(std::vector<int> shapes){
+    std::lock_guard<std::mutex> lock(luaMutex);
     Current2DShapes.clear();
     for (int const& index: shapes){
         if (index<_2DShapeBuffer.size() and index>=0){
@@ -87,12 +92,14 @@ int Set2DShapes(std::vector<int> shapes){
 
 static std::vector<ShapeData3D> _3DShapeBuffer;
 int Push3DShape(ShapeData3D shape){
+    std::lock_guard<std::mutex> lock(luaMutex);
     _3DShapeBuffer.push_back(shape);
     return _3DShapeBuffer.size()-1;
 }
 
 static std::vector<ShapeData3D> Current3DShapes;
 int Set3DShapes(std::vector<int> shapes){
+    std::lock_guard<std::mutex> lock(luaMutex);
     Current3DShapes.clear();
     for (int const& index: shapes){
         if (index<_3DShapeBuffer.size() and index>=0){
@@ -108,6 +115,7 @@ int Set3DShapes(std::vector<int> shapes){
 }
 
 void resetShapeBuffers(){
+    std::lock_guard<std::mutex> lock(luaMutex);
     Current3DShapes.clear();
     Current2DShapes.clear();
     _3DShapeBuffer.clear();
@@ -130,11 +138,13 @@ std::vector<ShapeData2D> PluginTemplateLua::renderer_composition()
 }
 
 std::vector<ShapeData2D> PluginTemplateLua::renderer_topScreen_2DShapes() {
+    std::lock_guard<std::mutex> lock(luaMutex);
     std::vector<ShapeData2D> shapes = Current2DShapes;
     return shapes;
 }
 
 std::vector<ShapeData3D> PluginTemplateLua::renderer_topScreen_3DShapes() {
+    std::lock_guard<std::mutex> lock(luaMutex);
     std::vector<ShapeData3D> shapes = Current3DShapes;
     return shapes;
 }

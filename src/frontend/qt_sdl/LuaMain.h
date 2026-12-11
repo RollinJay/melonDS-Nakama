@@ -30,7 +30,7 @@ public:
     QPushButton* buttonStartStop;
     QPushButton* buttonPausePlay;
     QScrollBar* bar;
-    bool flagClosed;
+    bool flagClosed = false;
     void onLuaSaveState(QString);
     void onLuaLoadState(QString);
 protected:
@@ -94,7 +94,7 @@ class LuaBundle
     void luaClearConsole();  
     
     OverlayCanvas* currentCanvas = nullptr;
-    friend class LuaConsolDialog;
+    friend class LuaConsoleDialog;
 public:
     LuaBundle(LuaConsoleDialog* dialog,EmuInstance* inst);
     lua_State* getLuaState(){return luaState;};

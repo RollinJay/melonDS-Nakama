@@ -11,8 +11,7 @@
 #include <SDL_joystick.h>
 #include <NDS_Header.h>
 #include "main.h"
-#include "../plugins/PluginTemplateLua.h"
-#include "../plugins/PluginManager.h"
+#include "plugins/PluginTemplateLua.h"
 
 LuaBundle::LuaBundle(LuaConsoleDialog* dialog, EmuInstance* inst)
 {
@@ -54,6 +53,12 @@ void LuaConsoleDialog::closeEvent(QCloseEvent *event)
 {
     onStop();
     bundle->overlays->clear();
+
+    // the game goes on without the script's plugin
+    Plugins::clearGameCodes();
+    Plugins::resetShapeBuffers();
+    bundle->getEmuInstance()->pluginReloadRequested = true;
+
     flagClosed = true;
     event->accept();
 }
@@ -131,6 +136,9 @@ void LuaBundle::createLuaState()
     if (!flagNewLua) return;
     overlays->clear();
     flagNewLua = false;
+    flagStop = false;
+    flagPause = false;
+    if (luaState) lua_close(luaState);
     luaState = nullptr;
     QByteArray fileName = luaDialog->currentScript.fileName().toLocal8Bit();
     QString filedir = luaDialog->currentScript.dir().path();
@@ -149,6 +157,7 @@ void LuaBundle::createLuaState()
     else //Error loading script
     {
         printText(lua_tostring(L,-1));
+        lua_close(L);
     }
 }
 
@@ -165,6 +174,9 @@ void LuaConsoleDialog::onPausePlay()
 
 void LuaConsoleDialog::onLuaUpdate()
 {
+    // scripts could make the game differ from the other player's
+    if (bundle->getEmuThread()->netplayActive()) return;
+
     bundle->createLuaState();
     bundle->luaUpdate();
 }
@@ -176,6 +188,7 @@ void LuaBundle::luaUpdate()
     if (!luaState || flagPause) return;
     if (lua_getglobal(luaState,"_Update")!=LUA_TFUNCTION)
     {
+        lua_pop(luaState,1);
         printText("No \"_Update\" Function found, pausing script...");
         flagPause = true;
         return;
@@ -184,6 +197,7 @@ void LuaBundle::luaUpdate()
     {
         //Handel Errors
         printText(lua_tostring(luaState,-1));
+        lua_close(luaState);
         luaState = nullptr;
     }
 }
@@ -261,37 +275,25 @@ enum ramInfo_ByteType
     ramInfo_FourBytes = 4
 };
 
-melonDS::u32 GetMainRAMValueU(const melonDS::u32& addr, const ramInfo_ByteType& byteType,LuaBundle* bundle)
+melonDS::u32 GetMainRAMValueU(melonDS::u32 addr, ramInfo_ByteType byteType, LuaBundle* bundle)
 {
-
     melonDS::NDS* nds = bundle->getEmuInstance()->getNDS();
-    switch (byteType)
-    {
-    case ramInfo_OneByte:
-        return *(melonDS::u8*)(nds->MainRAM + (addr&nds->MainRAMMask));
-    case ramInfo_TwoBytes:
-        return *(melonDS::u16*)(nds->MainRAM + (addr&nds->MainRAMMask));
-    case ramInfo_FourBytes:
-        return *(melonDS::u32*)(nds->MainRAM + (addr&nds->MainRAMMask));
-    default:
-        return 0;
-    }
+    if (!nds) return 0;
 
+    melonDS::u32 value = 0;
+    for (int i = 0; i < byteType; i++)
+        value |= nds->MainRAM[(addr + i) & nds->MainRAMMask] << (i * 8);
+    return value;
 }
 
-melonDS::s32 GetMainRAMValueS(const melonDS::u32& addr, const ramInfo_ByteType& byteType,LuaBundle* bundle)
+melonDS::s32 GetMainRAMValueS(melonDS::u32 addr, ramInfo_ByteType byteType, LuaBundle* bundle)
 {
-    melonDS::NDS* nds = bundle->getEmuInstance()->getNDS();
+    melonDS::u32 value = GetMainRAMValueU(addr, byteType, bundle);
     switch (byteType)
     {
-    case ramInfo_OneByte:
-        return *(melonDS::s8*)(nds->MainRAM + (addr&nds->MainRAMMask));
-    case ramInfo_TwoBytes:
-        return *(melonDS::s16*)(nds->MainRAM + (addr&nds->MainRAMMask));
-    case ramInfo_FourBytes:
-        return *(melonDS::s32*)(nds->MainRAM + (addr&nds->MainRAMMask));
-    default:
-        return 0;
+    case ramInfo_OneByte: return (melonDS::s8)value;
+    case ramInfo_TwoBytes: return (melonDS::s16)value;
+    default: return (melonDS::s32)value;
     }
 }
 
@@ -433,14 +435,10 @@ int Lua_Push2DShapeData(lua_State* L)
     size_t len;
     //Pointer to string data on the lua Stack
     const char* bytes = luaL_checklstring(L,1,&len);
-    if (len!=sizeof Plugins::ShapeData2D()){
-        luaL_error(L, "BuildShape Error, given shapeString is not 112 bytes in len");
-        return 1;
-    }
-    //Need to copy bytes from the lua Stack into local memory
-    std::string shapeString = std::string(bytes,len);
-    //Cast from 112 byte string into a 112 byte ShapeData2D UBO struct
-    Plugins::ShapeData2D shape = *(Plugins::ShapeData2D*)shapeString.c_str();
+    Plugins::ShapeData2D shape;
+    if (len != sizeof(shape))
+        return luaL_error(L, "2D Shape Data error, given shapeString is not %d bytes in len", (int)sizeof(shape));
+    memcpy(&shape, bytes, sizeof(shape));
     int index = Plugins::Push2DShape(shape);
     lua_pushinteger(L,index);
     return 1;
@@ -452,17 +450,8 @@ int Lua_AddGameCode(lua_State* L)
     uint32_t gameCode = luaL_checkinteger(L,1);
     Plugins::addGameCode(gameCode);
     Plugins::resetShapeBuffers();
-    LuaBundle* bundle = get_bundle(L);
-    auto emuInstance = bundle->getEmuInstance();
-    auto nds = emuInstance->getNDS();
-    auto rom = nds == nullptr ? nullptr : nds->NDSCartSlot.GetCart();
-    if (rom != nullptr){
-        uint32_t CurGameCode = rom->GetHeader().GameCodeAsU32();
-        emuInstance->plugin = Plugins::PluginManager::load(CurGameCode);
-        emuInstance->plugin->setNds(emuInstance->getNDS());
-        emuInstance->plugin->onLoadROM();
-        emuInstance->plugin->shouldInvalidateConfigs = true;
-    }
+    // the emulation thread loads the plugin (see EmuThread::updatePlugin())
+    get_bundle(L)->getEmuInstance()->pluginReloadRequested = true;
     return 0;
 }
 AddLuaFunction(Lua_AddGameCode,AddGameCode);
@@ -487,6 +476,7 @@ int Lua_ClearGameCodes(lua_State* L)
     
     Plugins::resetShapeBuffers();
     Plugins::clearGameCodes();
+    get_bundle(L)->getEmuInstance()->pluginReloadRequested = true;
     return 0;
 }
 AddLuaFunction(Lua_ClearGameCodes,ClearGameCodes);
@@ -495,12 +485,10 @@ int Lua_Push3DShapeData(lua_State* L)
 {
     size_t len;
     const char* bytes = luaL_checklstring(L,1,&len);
-    if (len!=sizeof Plugins::ShapeData3D()){
-        luaL_error(L,"3D Shape Data error, given shapeString is not 176 bytes in len");
-        return 1;
-    }
-    std::string shapeString = std::string(bytes,len);
-    Plugins::ShapeData3D shape = *(Plugins::ShapeData3D*)shapeString.c_str();
+    Plugins::ShapeData3D shape;
+    if (len != sizeof(shape))
+        return luaL_error(L, "3D Shape Data error, given shapeString is not %d bytes in len", (int)sizeof(shape));
+    memcpy(&shape, bytes, sizeof(shape));
     int index = Plugins::Push3DShape(shape);
     lua_pushinteger(L,index);
     return 1;

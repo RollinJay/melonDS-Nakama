@@ -29,7 +29,7 @@ _corner = enum{
 
 _mirror = {
     None = 0x00,
-    X = 0x80,
+    X = 0x08,
     Y = 0x10,
     XY = 0x18
 }
@@ -86,10 +86,16 @@ function ShapeData2D:new()
         -- 0x08 => mirror X
         -- 0x10 => mirror Y
         -- 0x20 => manipulate transparency
+        -- 0x40 => repeat as background (X axis)
+        -- 0x80 => repeat as background (Y axis)
+        -- 0x100 => force drawing
+        -- 0x200 => rotate to the left
+        -- 0x400 => rotate to the right
+        -- 0x800 => apply to the BG0 layer too
         
         opacity = 1.0,
         
-        squareInitialCoords = ivec4:new({x=0,y=0,z=256,w=192}),
+        squareInitialCoords = vec4:new({x=0.0,y=0.0,z=256.0,w=192.0}),
         squareFinalCoords = vec4:new(),
         
         fadeBorderSize = vec4:new(),
@@ -97,12 +103,13 @@ function ShapeData2D:new()
         squareCornersModifier = vec4:new(),
         
         colorToAlpha = ivec4:new(),
-        singleColorToAlpha = ivec4:new()
+        singleColorToAlpha = {ivec4:new(),ivec4:new(),ivec4:new(),ivec4:new()},
+        singleColorToAlphaCount = 0
     }
     return newStruct(self,init)
 end
 
---UBO-compatible format
+--UBO-compatible format: 160 bytes, as the struct ShapeData2D of PluginShapes.h
 function ShapeData2D:bytes() 
     return table.concat({
         self.sourceScale:bytes(),-- 8 bytes (X factor, Y factor)
@@ -113,7 +120,11 @@ function ShapeData2D:bytes()
         self.fadeBorderSize:bytes(),-- 16 bytes (left fade, top fade, right fade, down fade)
         self.squareCornersModifier:bytes(),-- 16 bytes (top left, top right, bottom left, bottom right)
         self.colorToAlpha:bytes(),-- 16 bytes (RGBA, and the A acts as an enabled/disabled toggle)
-        self.singleColorToAlpha:bytes() -- 16 bytes (RGBA, and the A acts as an enabled/disabled toggle)
+        -- 4x 16 bytes (RGBA, and the A acts as an enabled/disabled toggle)
+        self.singleColorToAlpha[1]:bytes(),
+        self.singleColorToAlpha[2]:bytes(),
+        self.singleColorToAlpha[3]:bytes(),
+        self.singleColorToAlpha[4]:bytes()
     })
 end
 
@@ -126,7 +137,7 @@ function ShapeData3D:new()
         corner = _corner.PreservePosition,
         hudScale = SCREEN_SCALE,
         
-        squareInitialCoords = ivec4:new({x=0,y=0,z=256,w=192}),
+        squareInitialCoords = vec4:new({x=0.0,y=0.0,z=256.0,w=192.0}),
         
         margin = vec4:new(),
         
@@ -276,6 +287,21 @@ function ShapeBuilder2D:force()
     return self
 end
 
+function ShapeBuilder2D:rotateToTheLeft()
+    self.shapeData.effects = self.shapeData.effects | 0x200
+    return self
+end
+
+function ShapeBuilder2D:rotateToTheRight()
+    self.shapeData.effects = self.shapeData.effects | 0x400
+    return self
+end
+
+function ShapeBuilder2D:applyToBg0LayerToo()
+    self.shapeData.effects = self.shapeData.effects | 0x800
+    return self
+end
+
 function ShapeBuilder2D:mirror(mirror)
     self.shapeData.effects = self.shapeData.effects | mirror
     return self
@@ -312,19 +338,24 @@ end
 
 function ShapeBuilder2D:colorToAlpha(red,green,blue)
     self.shapeData.effects = self.shapeData.effects | 0x20
-    self.shapeData.colorToAlpha.x = red >> 2
-    self.shapeData.colorToAlpha.y = green >> 2
-    self.shapeData.colorToAlpha.z = blue >> 2
+    self.shapeData.colorToAlpha.x = red
+    self.shapeData.colorToAlpha.y = green
+    self.shapeData.colorToAlpha.z = blue
     self.shapeData.colorToAlpha.w = 1
     return self
 end
 
-function ShapeBuilder2D:singleColorToAlpha(red,green,blue)
-    self.shapeData.effects = self.shapeData.effects | 0x20
-    self.shapeData.singleColorToAlpha.x = red >> 2
-    self.shapeData.singleColorToAlpha.y = green >> 2
-    self.shapeData.singleColorToAlpha.z = blue >> 2
-    self.shapeData.singleColorToAlpha.w = 1
+--up to 4 colors; alpha (0.0 to 1.0) is the opacity they are given, almost none by default
+function ShapeBuilder2D:singleColorToAlpha(red,green,blue,alpha)
+    if alpha == nil then alpha = 1.0/255 end
+    local data = self.shapeData
+    if data.singleColorToAlphaCount == 4 then error("singleColorToAlpha: no more than 4 colors") end
+    data.effects = data.effects | 0x20
+    data.singleColorToAlphaCount = data.singleColorToAlphaCount + 1
+    --C++ keeps the opacity as a 32-bit float
+    alpha = string.unpack("f",string.pack("f",alpha))
+    data.singleColorToAlpha[data.singleColorToAlphaCount] =
+        ivec4:new({x=red,y=green,z=blue,w=math.floor(string.unpack("f",string.pack("f",alpha*255)))})
     return self
 end
 
@@ -341,6 +372,11 @@ function ShapeBuilder2D:precompute3DCoordinatesOf2DSquareShape(aspectRatio)
 
     local squareFinalWidth = self.shapeData.squareInitialCoords.z*scaleX*heightScale
     local squareFinalHeight = self.shapeData.squareInitialCoords.w*scaleY
+
+    if self.shapeData.effects & 0x600 ~= 0 then --rotated
+        squareFinalWidth = self.shapeData.squareInitialCoords.w*scaleY*heightScale
+        squareFinalHeight = self.shapeData.squareInitialCoords.z*scaleX
+    end
 
     local squareFinalX1 = 0.0
     local squareFinalY1 = 0.0
@@ -491,17 +527,25 @@ function ShapeBuilder3D:preserveDsScale()
     return self
 end
 function ShapeBuilder3D:fromPosition(x, y)
-    if _shape == _shape.Square then 
+    if self._shape == _shape.Square then 
         self.shapeData.squareInitialCoords.x = x
         self.shapeData.squareInitialCoords.y = y
     end
     return self
 end
 function ShapeBuilder3D:withSize(width, height)
-    if _shape == _shape.Square then 
+    if self._shape == _shape.Square then 
         self.shapeData.squareInitialCoords.z = width
         self.shapeData.squareInitialCoords.w = height
     end
+    return self
+end
+function ShapeBuilder3D:includeOutOfBoundsPolygons()
+    local margin = 20
+    self.shapeData.squareInitialCoords.x = -margin
+    self.shapeData.squareInitialCoords.y = -margin
+    self.shapeData.squareInitialCoords.z = 256 + margin*2
+    self.shapeData.squareInitialCoords.w = 192 + margin*2
     return self
 end
 function ShapeBuilder3D:withMargin(left, top, right, bottom)
