@@ -20,6 +20,8 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QDebug>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
 
 #include <SDL2/SDL.h>
 
@@ -27,6 +29,9 @@
 #include "Platform.h"
 
 #include "InputConfigDialog.h"
+
+#include <QMessageBox>
+
 #include "ui_InputConfigDialog.h"
 #include "MapButton.h"
 
@@ -37,6 +42,8 @@ InputConfigDialog* InputConfigDialog::currentDlg = nullptr;
 const int dskeyorder[12] = {0, 1, 10, 11, 5, 4, 6, 7, 9, 8, 2, 3};
 const char* dskeylabels[12] = {"A", "B", "X", "Y", "Left", "Right", "Up", "Down", "L", "R", "Select", "Start"};
 
+const int dstouchkeyorder[12] = {1, 0, 2, 3};
+
 InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new Ui::InputConfigDialog)
 {
     ui->setupUi(this);
@@ -45,8 +52,23 @@ InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new 
     emuInstance = ((MainWindow*)parent)->getEmuInstance();
 
     Config::Table& instcfg = emuInstance->getLocalConfig();
+
+    int njoy = SDL_NumJoysticks();
+
+    joystickUniqueID = instcfg.GetInt("JoystickUniqueID");
+    joystickID = emuInstance->getJoystickIdByUniqueId(joystickUniqueID);
+    if (joystickID == -1)
+    {
+        joystickID = 0;
+
+        if (njoy > 0)
+        {
+            joystickUniqueID = emuInstance->getJoystickUniqueIdById(joystickID);
+        }
+    }
+
     Config::Table keycfg = instcfg.GetTable("Keyboard");
-    Config::Table joycfg = instcfg.GetTable("Joystick");
+    Config::Table joycfg = instcfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
 
     for (int i = 0; i < keypad_num; i++)
     {
@@ -73,12 +95,15 @@ InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new 
         i++;
     }
 
-    populatePage(ui->tabAddons, hk_addons_labels, addonsKeyMap, addonsJoyMap);
-    populatePage(ui->tabHotkeysGeneral, hk_general_labels, hkGeneralKeyMap, hkGeneralJoyMap);
+    for (int i = 0; i < touchscreen_num; i++)
+    {
+        const char* btn = EmuInstance::touchButtonNames[dstouchkeyorder[i]];
+        touchScreenKeyMap[i] = keycfg.GetInt(btn);
+        touchScreenJoyMap[i] = joycfg.GetInt(btn);
+    }
 
-    joystickID = instcfg.GetInt("JoystickID");
+    populatePage(ui->tabHotkeysGeneral, std::vector<const char*>(hk_general_labels), hkGeneralKeyMap, hkGeneralJoyMap);
 
-    int njoy = SDL_NumJoysticks();
     if (njoy > 0)
     {
         for (int i = 0; i < njoy; i++)
@@ -95,6 +120,17 @@ InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new 
     }
 
     setupKeypadPage();
+    setupAddonsPage();
+    setupTouchScreenPage();
+
+    auto plugin = emuInstance->plugin;
+    if (plugin != nullptr)
+    {
+        std::string root = plugin->tomlUniqueIdentifier();
+        auto& globalCfg = emuInstance->getGlobalConfig();
+        enableAutomaticJoystickMappingForGame = !globalCfg.GetBool(root + ".DisableAutomaticJoystickMapping");
+        ui->cbAutoMapJoysticksForGame->setChecked(enableAutomaticJoystickMappingForGame);
+    }
 
     int inst = emuInstance->getInstanceID();
     if (inst > 0)
@@ -131,8 +167,46 @@ void InputConfigDialog::setupKeypadPage()
     }
 }
 
+void InputConfigDialog::setupAddonsPage()
+{
+    Config::Table& instcfg = emuInstance->getLocalConfig();
+    Config::Table keycfg = instcfg.GetTable("Keyboard");
+    Config::Table joycfg = instcfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
+
+    auto plugin = emuInstance->plugin;
+    if (plugin != nullptr)
+    {
+        for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
+        {
+            const char* btn = plugin->customKeyMappingNames[i];
+            pluginKeyMap[i] = keycfg.GetInt(btn);
+            pluginJoyMap[i] = joycfg.GetInt(btn);
+        }
+    }
+
+    if (plugin != nullptr && plugin->customKeyMappingNames.size() > 0)
+    {
+        auto labels = plugin->customKeyMappingLabels;
+        populatePage(ui->tabAddons, labels, pluginKeyMap, pluginJoyMap);
+    }
+    else {
+        populatePage(ui->tabAddons, std::vector<const char*>(hk_addons_labels), addonsKeyMap, addonsJoyMap);
+    }
+}
+
+void InputConfigDialog::setupTouchScreenPage()
+{
+    QVBoxLayout* main_layout = new QVBoxLayout();
+
+    QWidget* touch_widget = new QWidget();
+    populatePage(touch_widget, std::vector<const char*>(ds_touch_key_labels), touchScreenKeyMap, touchScreenJoyMap);
+    main_layout->addWidget(touch_widget);
+
+    ui->tabTouchScreen->setLayout(main_layout);
+}
+
 void InputConfigDialog::populatePage(QWidget* page,
-    const std::initializer_list<const char*>& labels,
+    std::vector<const char*> labels,
     int* keymap, int* joymap)
 {
     // kind of a hack
@@ -186,7 +260,7 @@ void InputConfigDialog::on_InputConfigDialog_accepted()
 {
     Config::Table& instcfg = emuInstance->getLocalConfig();
     Config::Table keycfg = instcfg.GetTable("Keyboard");
-    Config::Table joycfg = instcfg.GetTable("Joystick");
+    Config::Table joycfg = instcfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
 
     for (int i = 0; i < keypad_num; i++)
     {
@@ -213,7 +287,25 @@ void InputConfigDialog::on_InputConfigDialog_accepted()
         i++;
     }
 
-    instcfg.SetInt("JoystickID", joystickID);
+    auto plugin = emuInstance->plugin;
+    if (plugin != nullptr)
+    {
+        for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
+        {
+            const char* btn = plugin->customKeyMappingNames[i];
+            keycfg.SetInt(btn, pluginKeyMap[i]);
+            joycfg.SetInt(btn, pluginJoyMap[i]);
+        }
+    }
+
+    for (int i = 0; i < touchscreen_num; i++)
+    {
+        const char* btn = EmuInstance::touchButtonNames[dstouchkeyorder[i]];
+        keycfg.SetInt(btn, touchScreenKeyMap[i]);
+        joycfg.SetInt(btn, touchScreenJoyMap[i]);
+    }
+
+    instcfg.SetInt("JoystickUniqueID", joystickUniqueID);
     Config::Save();
 
     emuInstance->inputLoadConfig();
@@ -223,8 +315,16 @@ void InputConfigDialog::on_InputConfigDialog_accepted()
 
 void InputConfigDialog::on_InputConfigDialog_rejected()
 {
+    auto plugin = emuInstance->plugin;
+    if (plugin != nullptr)
+    {
+        std::string root = plugin->tomlUniqueIdentifier();
+        auto& glocalCfg = emuInstance->getGlobalConfig();
+        glocalCfg.SetBool(root + ".DisableAutomaticJoystickMapping", !enableAutomaticJoystickMappingForGame);
+    }
+
     Config::Table& instcfg = emuInstance->getLocalConfig();
-    emuInstance->setJoystick(instcfg.GetInt("JoystickID"));
+    emuInstance->setJoystickByUniqueId(instcfg.GetInt("JoystickUniqueID"));
 
     closeDlg();
 }
@@ -244,8 +344,104 @@ void InputConfigDialog::on_cbxJoystick_currentIndexChanged(int id)
     // prevent a spurious change
     if (ui->cbxJoystick->count() < 2) return;
 
+    Config::Table& instcfg = emuInstance->getLocalConfig();
+    auto plugin = emuInstance->plugin;
+
+    // saving mapping from current controller
+    Config::Table oldJoycfg = instcfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
+
+    for (int i = 0; i < keypad_num; i++)
+    {
+        oldJoycfg.SetInt(EmuInstance::buttonNames[dskeyorder[i]], keypadJoyMap[i]);
+    }
+
+    int i = 0;
+    for (int hotkey : hk_addons)
+    {
+        oldJoycfg.SetInt(EmuInstance::hotkeyNames[hotkey], addonsJoyMap[i]);
+        i++;
+    }
+
+    i = 0;
+    for (int hotkey : hk_general)
+    {
+        oldJoycfg.SetInt(EmuInstance::hotkeyNames[hotkey], hkGeneralJoyMap[i]);
+        i++;
+    }
+
+    if (plugin != nullptr) {
+        for (i = 0; i < plugin->customKeyMappingNames.size(); i++)
+        {
+            oldJoycfg.SetInt(plugin->customKeyMappingNames[i], pluginJoyMap[i]);
+        }
+    }
+
+    for (i = 0; i < touchscreen_num; i++)
+    {
+        oldJoycfg.SetInt(EmuInstance::touchButtonNames[dstouchkeyorder[i]], touchScreenJoyMap[i]);
+    }
+
+    Config::Save();
+
+    // loading mapping from selected controller
     joystickID = id;
+    joystickUniqueID = emuInstance->getJoystickUniqueIdById(id);
     emuInstance->setJoystick(id);
+
+    Config::Table joycfg = instcfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
+
+    for (int i = 0; i < keypad_num; i++)
+    {
+        keypadJoyMap[i] = joycfg.GetInt(EmuInstance::buttonNames[dskeyorder[i]]);
+    }
+
+    i = 0;
+    for (int hotkey : hk_addons)
+    {
+        addonsJoyMap[i] = joycfg.GetInt(EmuInstance::hotkeyNames[hotkey]);
+        i++;
+    }
+
+    i = 0;
+    for (int hotkey : hk_general)
+    {
+        hkGeneralJoyMap[i] = joycfg.GetInt(EmuInstance::hotkeyNames[hotkey]);
+        i++;
+    }
+
+    if (plugin != nullptr) {
+        for (i = 0; i < plugin->customKeyMappingNames.size(); i++)
+        {
+            joycfg.SetInt(plugin->customKeyMappingNames[i], pluginJoyMap[i]);
+        }
+    }
+
+    for (i = 0; i < touchscreen_num; i++)
+    {
+        joycfg.SetInt(EmuInstance::touchButtonNames[dstouchkeyorder[i]], touchScreenJoyMap[i]);
+    }
+
+    emuInstance->inputLoadConfig();
+}
+
+
+void InputConfigDialog::on_cbAutoMapJoysticksForGame_stateChanged(int state)
+{
+    if (enableAutomaticJoystickMappingForGame == 0 && state != 0 && emuInstance->emuIsActive()
+                && QMessageBox::warning(this, "Restart necessary to apply changes",
+                    "The emulator will need to be restarted for the changes to take place.",
+                    QMessageBox::Ok, QMessageBox::Cancel) != QMessageBox::Ok) {
+        ui->cbAutoMapJoysticksForGame->setChecked(false);
+        return;
+    }
+
+    auto plugin = emuInstance->plugin;
+    if (plugin != nullptr)
+    {
+        std::string root = plugin->tomlUniqueIdentifier();
+        auto& globalCfg = emuInstance->getGlobalConfig();
+        globalCfg.SetBool(root + ".DisableAutomaticJoystickMapping", state == 0);
+    }
 }
 
 SDL_Joystick* InputConfigDialog::getJoystick()

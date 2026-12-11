@@ -41,12 +41,15 @@
 #include <QVector>
 #include <QCommandLineParser>
 #include <QDesktopServices>
+#include <QStackedWidget>
 
 #include "main.h"
 #include "CheatsDialog.h"
 #include "DateTimeDialog.h"
 #include "EmuSettingsDialog.h"
 #include "InputConfig/InputConfigDialog.h"
+#include "MainWindow/MainWindowSettings.h"
+#include "PluginSettingsDialog.h"
 #include "VideoSettingsDialog.h"
 #include "CameraSettingsDialog.h"
 #include "AudioSettingsDialog.h"
@@ -75,6 +78,8 @@
 #include "CameraManager.h"
 #include "Window.h"
 #include "AboutDialog.h"
+
+#include "LuaMain.h"
 
 using namespace melonDS;
 
@@ -209,7 +214,7 @@ static bool FileIsSupportedFiletype(const QString& filename, bool insideArchive 
 
 
 MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
-    QMainWindow(parent),
+    MainWindowSettings(inst, parent),
     windowID(id),
     emuInstance(inst),
     globalCfg(inst->globalCfg),
@@ -386,6 +391,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
             actDateTime = menu->addAction("Date and time");
             connect(actDateTime, &QAction::triggered, this, &MainWindow::onOpenDateTime);
+
+            menu->addSeparator();
+
+            actLuaScript = menu->addAction("Lua Script");
+            connect(actLuaScript,&QAction::triggered,this,&MainWindow::onOpenLuaScript);
 
             menu->addSeparator();
 
@@ -584,6 +594,9 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         {
             QMenu * menu = menubar->addMenu("Config");
 
+            actPluginSettings = menu->addAction("Plugin settings");
+            connect(actPluginSettings, &QAction::triggered, this, &MainWindow::onOpenPluginSettings);
+
             actEmuSettings = menu->addAction("Emu settings");
             connect(actEmuSettings, &QAction::triggered, this, &MainWindow::onOpenEmuSettings);
 
@@ -741,6 +754,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
         if (emuInstance->instanceID > 0)
         {
+            actPluginSettings->setEnabled(false);
             actEmuSettings->setEnabled(false);
             actVideoSettings->setEnabled(false);
             actMPSettings->setEnabled(false);
@@ -760,6 +774,8 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     onUpdateInterfaceSettings();
 
     updateMPInterface(MPInterface::GetType());
+
+    initWidgets();
 }
 
 MainWindow::~MainWindow()
@@ -858,7 +874,9 @@ void MainWindow::createScreenPanel()
         panel = panelNative;
         panel->show();
     }
-    setCentralWidget(panel);
+    QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
+    centralWidget->addWidget(panel);
+    showGame();
 
     if (hasMenu)
         actScreenFiltering->setEnabled(hasOGL);
@@ -868,6 +886,12 @@ void MainWindow::createScreenPanel()
 
     connect(this, SIGNAL(screenLayoutChange()), panel, SLOT(onScreenLayoutChanged()));
     emit screenLayoutChange();
+}
+
+void MainWindow::showGame()
+{
+    QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
+    centralWidget->setCurrentWidget(panel);
 }
 
 GL::Context* MainWindow::getOGLContext()
@@ -933,6 +957,8 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
 
     // TODO!! REMOVE ME IN RELEASE BUILDS!!
     //if (event->key() == Qt::Key_F11) emuInstance->getNDS()->debug(0);
+
+    MainWindowSettings::keyPressEvent(event);
 
     emuInstance->onKeyPress(event);
 }
@@ -1601,6 +1627,13 @@ void MainWindow::onEjectGBACart()
     updateCartInserted(true);
 }
 
+void MainWindow::onLuaSaveState(const QString& filename)
+{
+    emuThread->emuPause();
+    emuInstance->saveState(filename.toStdString());
+    emuThread->emuUnpause();
+}
+
 void MainWindow::onSaveState()
 {
     int slot = ((QAction*)sender())->data().toInt();
@@ -1634,6 +1667,13 @@ void MainWindow::onSaveState()
     {
         emuInstance->osdAddMessage(0xFFA0A0, "State save failed");
     }
+}
+
+void MainWindow::onLuaLoadState(const QString& filename)
+{
+    emuThread->emuPause();
+    emuInstance->loadState(filename.toStdString());
+    emuThread->emuUnpause();
 }
 
 void MainWindow::onLoadState()
@@ -1780,6 +1820,22 @@ void MainWindow::onDateTimeDialogFinished(int res)
 void MainWindow::onOpenPowerManagement()
 {
     PowerManagementDialog* dlg = PowerManagementDialog::openDlg(this);
+}
+
+void MainWindow::onOpenLuaScript()
+{
+    if (luaDialog && luaDialog->flagClosed)
+    {
+        delete luaDialog;
+        luaDialog = nullptr;
+    }
+    if (luaDialog)
+        return;
+    luaDialog = new LuaConsoleDialog(this);
+    luaDialog->show();
+    connect(emuThread,&EmuThread::signalLuaUpdate,luaDialog,&LuaConsoleDialog::onLuaUpdate);
+    connect(luaDialog,&LuaConsoleDialog::signalLuaSaveState,this,&MainWindow::onLuaSaveState);
+    connect(luaDialog,&LuaConsoleDialog::signalLuaLoadState,this,&MainWindow::onLuaLoadState);
 }
 
 void MainWindow::onEnableCheats(bool checked)
@@ -1993,6 +2049,12 @@ void MainWindow::onOpenInputConfig()
 void MainWindow::onInputConfigFinished(int res)
 {
     emuThread->emuUnpause();
+}
+
+void MainWindow::onOpenPluginSettings()
+{
+    PluginSettingsDialog* dlg = PluginSettingsDialog::openDlg(this);
+    connect(dlg, &PluginSettingsDialog::updatePluginSettings, this, &MainWindow::onUpdatePluginSettings);
 }
 
 void MainWindow::onOpenVideoSettings()
@@ -2402,6 +2464,33 @@ void MainWindow::onEmuReset()
     if (!hasMenu) return;
 
     actUndoStateLoad->setEnabled(false);
+}
+
+void MainWindow::onUpdatePluginSettings()
+{
+    if (!emuInstance) return;
+
+    emuInstance->plugin->invalidateConfigs();
+
+    // if we have a parent window: pass the message over to the parent
+    // the topmost parent takes care of updating all the windows
+    MainWindow* parentwin = (MainWindow*)parentWidget();
+    if (parentwin)
+        return parentwin->onUpdatePluginSettings();
+
+    emuThread->updateVideoRenderer();
+
+    // update any child windows we have
+    auto childwins = findChildren<MainWindow *>(nullptr, Qt::FindDirectChildrenOnly);
+    for (auto child: childwins)
+    {
+        // child windows may belong to a different instance
+        // in that case we need to signal their thread appropriately
+        auto thread = child->getEmuInstance()->getEmuThread();
+
+        if (child->getWindowID() == 0)
+            thread->updateVideoRenderer();
+    }
 }
 
 void MainWindow::onUpdateVideoSettings(bool glchange)

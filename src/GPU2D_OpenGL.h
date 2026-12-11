@@ -23,6 +23,8 @@
 #include "OpenGLSupport.h"
 #include "GPU2D.h"
 
+#include "plugins/Plugin.h"
+
 namespace melonDS
 {
 class GLRenderer;
@@ -30,7 +32,7 @@ class GLRenderer;
 class GLRenderer2D : public Renderer2D
 {
 public:
-    GLRenderer2D(melonDS::GPU2D& gpu2D, GLRenderer& parent);
+    GLRenderer2D(melonDS::GPU2D& gpu2D, Plugins::Plugin* plugin, int screenIndex, GLRenderer& parent);
     ~GLRenderer2D() override;
     bool Init() override;
     void Reset() override;
@@ -49,9 +51,12 @@ public:
     void VBlankEnd() override;
 
 private:
+    Plugins::Plugin* GamePlugin;
+
     friend class GLRenderer;
     GLRenderer& Parent;
 
+    int ScreenIndex;
     int ScaleFactor;
     int ScreenW, ScreenH;
 

@@ -130,6 +130,8 @@ protected:
 
     virtual void setupScreenLayout();
 
+    void refreshAspectRatioAndScale();
+
     void resizeEvent(QResizeEvent* event) override;
 
     void mousePressEvent(QMouseEvent* event) override;

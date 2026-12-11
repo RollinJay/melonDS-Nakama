@@ -31,6 +31,8 @@
 
 #include "NonStupidBitfield.h"
 
+#include "plugins/Plugin.h"
+
 namespace melonDS
 {
 class GLRenderer;
@@ -38,7 +40,7 @@ class GLRenderer;
 class ComputeRenderer3D : public Renderer3D
 {
 public:
-    ComputeRenderer3D(melonDS::GPU3D& gpu3D, GLRenderer& parent);
+    ComputeRenderer3D(melonDS::GPU3D& gpu3D, Plugins::Plugin* plugin, GLRenderer& parent);
     ~ComputeRenderer3D() override;
     bool Init() override;
     void Reset() override;
@@ -228,6 +230,8 @@ private:
     void SetupYSpanDummy(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int vertex, int side, s32 positions[10][2]);
 
     bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines);
+
+    Plugins::Plugin* GamePlugin;
 };
 
 }

@@ -34,6 +34,8 @@ add_library(core STATIC
     GBACart.cpp
     GBACartMotionPak.cpp
     GPU.cpp
+    GPU_Texreplace.cpp
+    GPU_Texreplace.h
     GPU_Soft.cpp
     GPU2D.cpp
     GPU2D_Soft.cpp
@@ -79,6 +81,16 @@ add_library(core STATIC
     fatfs/ffunicode.c
     fatfs/ffconf.h
 
+    plugins/AudioUtils.cpp
+    plugins/Plugin.cpp
+    plugins/PluginManager.cpp
+    plugins/PluginKingdomHeartsDays.cpp
+    plugins/PluginKingdomHeartsReCoded.cpp
+    plugins/PluginHarvestMoonDsCute.cpp
+    plugins/PluginMetroidPrimeHunters.cpp
+    plugins/PluginTemplateLua.cpp
+    plugins/KingdomHeartsHDCollection.cpp
+
     sha1/sha1.c
     tiny-AES-c/aes.c
     xxhash/xxhash.c
@@ -97,6 +109,9 @@ endif()
 if (ENABLE_OGLRENDERER)
     add_subdirectory(OpenGL_shaders)
     target_sources(core PRIVATE
+        plugins/Plugin_OGL_2DCompositorFS.h
+        plugins/Plugin_OGL_FinalPassFS.h
+
         GPU_OpenGL.cpp
         GPU2D_OpenGL.cpp
         GPU3D_OpenGL.cpp

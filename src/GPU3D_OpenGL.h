@@ -24,6 +24,8 @@
 #include "GPU3D_TexcacheOpenGL.h"
 #include "NonStupidBitfield.h"
 
+#include "plugins/Plugin.h"
+
 namespace melonDS
 {
 class GLRenderer;
@@ -31,7 +33,7 @@ class GLRenderer;
 class GLRenderer3D : public Renderer3D
 {
 public:
-    GLRenderer3D(melonDS::GPU3D& gpu3D, GLRenderer& parent) noexcept;
+    GLRenderer3D(melonDS::GPU3D& gpu3D, Plugins::Plugin* plugin, GLRenderer& parent) noexcept;
     ~GLRenderer3D() override;
     bool Init() override;
     void Reset() override;
@@ -46,6 +48,8 @@ public:
     u32* GetLine(int line) override;
 
 private:
+    Plugins::Plugin* GamePlugin;
+
     GLRenderer& Parent;
 
     // GL version requirements

@@ -70,6 +70,14 @@ const char* EmuInstance::hotkeyNames[HK_MAX] =
     "HK_GuitarGripBlue"
 };
 
+const char* EmuInstance::touchButtonNames[4] =
+{
+    "CameraRight",
+    "CameraLeft",
+    "CameraUp",
+    "CameraDown"
+};
+
 std::shared_ptr<SDL_mutex> EmuInstance::joyMutexGlobal = nullptr;
 
 
@@ -86,10 +94,19 @@ void EmuInstance::inputInit()
     joyInputMask = 0xFFF;
     inputMask = 0xFFF;
 
+    keyTouchInputMask = 0xFFFF;
+    joyTouchInputMask = 0xFFFF;
+    touchInputMask = 0xFFFF;
+
     keyHotkeyMask = 0;
     joyHotkeyMask = 0;
     hotkeyMask = 0;
     lastHotkeyMask = 0;
+
+    keyPluginMask = 0;
+    joyPluginMask = 0;
+    pluginMask = 0;
+    lastPluginMask = 0;
 
     isTouching = false;
     touchX = 0;
@@ -115,9 +132,10 @@ void EmuInstance::inputDeInit()
 void EmuInstance::inputLoadConfig()
 {
     SDL_LockMutex(joyMutex.get());
+    setJoystickByUniqueId(localCfg.GetInt("JoystickUniqueID"));
 
     Config::Table keycfg = localCfg.GetTable("Keyboard");
-    Config::Table joycfg = localCfg.GetTable("Joystick");
+    Config::Table joycfg = localCfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
 
     for (int i = 0; i < 12; i++)
     {
@@ -131,7 +149,22 @@ void EmuInstance::inputLoadConfig()
         hkJoyMapping[i] = joycfg.GetInt(hotkeyNames[i]);
     }
 
-    setJoystick(localCfg.GetInt("JoystickID"));
+    if (plugin != nullptr && plugin->isReady())
+    {
+        for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
+        {
+            const char* name = plugin->customKeyMappingNames[i];
+            pluginKeyMapping[i] = keycfg.GetInt(name);
+            pluginJoyMapping[i] = joycfg.GetInt(name);
+        }
+    }
+
+    for (int i = 0; i < 4; i++)
+    {
+        touchKeyMapping[i] = keycfg.GetInt(touchButtonNames[i]);
+        touchJoyMapping[i] = joycfg.GetInt(touchButtonNames[i]);
+    }
+
     SDL_UnlockMutex(joyMutex.get());
 }
 
@@ -218,10 +251,52 @@ float EmuInstance::inputMotionQuery(melonDS::Platform::MotionQueryType type)
 
 void EmuInstance::setJoystick(int id)
 {
+    int uniqueId = getJoystickUniqueIdById(id);
+
     SDL_LockMutex(joyMutex.get());
     joystickID = id;
+    joystickUniqueID = uniqueId;
     openJoystick();
     SDL_UnlockMutex(joyMutex.get());
+}
+
+void EmuInstance::setJoystickByUniqueId(int uniqueId)
+{
+    int id = getJoystickIdByUniqueId(uniqueId);
+    if (id == -1)
+    {
+        setJoystick(0);
+        return;
+    }
+
+    SDL_LockMutex(joyMutex.get());
+    joystickID = id;
+    joystickUniqueID = uniqueId;
+    openJoystick();
+    SDL_UnlockMutex(joyMutex.get());
+}
+
+int EmuInstance::getJoystickUniqueIdById(int id) {
+    u16 JoystickVendorID = SDL_JoystickGetDeviceVendor(id);
+    u16 JoystickDeviceID = SDL_JoystickGetDeviceProduct(id);
+    if (JoystickVendorID == 0 || JoystickDeviceID == 0)
+    {
+        return -1;
+    }
+    return (int)((JoystickVendorID << 16) | JoystickDeviceID);
+}
+
+int EmuInstance::getJoystickIdByUniqueId(int uniqueId)
+{
+    int njoy = SDL_NumJoysticks();
+    for (int i = 0; i < njoy; i++)
+    {
+        if (getJoystickUniqueIdById(i) == uniqueId)
+        {
+            return i;
+        }
+    }
+    return -1;
 }
 
 void EmuInstance::openJoystick()
@@ -241,8 +316,10 @@ void EmuInstance::openJoystick()
         return;
     }
 
-    if (joystickID >= num)
+    if (joystickID >= num) {
         joystickID = 0;
+        joystickUniqueID = getJoystickUniqueIdById(joystickID);
+    }
 
     joystick = SDL_JoystickOpen(joystickID);
 
@@ -325,8 +402,10 @@ int getEventKeyVal(QKeyEvent* event)
 
 void EmuInstance::onKeyPress(QKeyEvent* event)
 {
+    heldKeys.push_back(event->key());
     int keyHK = getEventKeyVal(event);
     int keyKP = keyHK;
+    keyStrokes.push_back(keyHK);
     if (event->modifiers() != Qt::KeypadModifier)
         keyKP &= ~event->modifiers();
 
@@ -337,10 +416,27 @@ void EmuInstance::onKeyPress(QKeyEvent* event)
     for (int i = 0; i < HK_MAX; i++)
         if (keyHK == hkKeyMapping[i])
             keyHotkeyMask |= (1<<i);
+    
+    if (plugin != nullptr && plugin->isReady())
+    {
+        for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
+            if (keyHK == pluginKeyMapping[i])
+                keyPluginMask |= (1<<i);
+    }
+    
+    for (int i = 0; i < 4; i++)
+        if (keyKP == touchKeyMapping[i])
+            keyTouchInputMask &= ~(0xF << (i*4));
 }
 
 void EmuInstance::onKeyRelease(QKeyEvent* event)
 {
+    //If the released key is in heldKeys, remove it from heldKeys.
+    auto iterator = std::find(heldKeys.begin(),heldKeys.end(),event->key());
+    if (iterator != heldKeys.end()) {
+        heldKeys.erase(iterator);
+    }
+
     int keyHK = getEventKeyVal(event);
     int keyKP = keyHK;
     if (event->modifiers() != Qt::KeypadModifier)
@@ -353,17 +449,29 @@ void EmuInstance::onKeyRelease(QKeyEvent* event)
     for (int i = 0; i < HK_MAX; i++)
         if (keyHK == hkKeyMapping[i])
             keyHotkeyMask &= ~(1<<i);
+
+    if (plugin != nullptr && plugin->isReady())
+    {
+        for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
+            if (keyHK == pluginKeyMapping[i])
+                keyPluginMask &= ~(1<<i);
+    }
+
+    for (int i = 0; i < 4; i++)
+        if (keyKP == touchKeyMapping[i])
+            keyTouchInputMask |= (0xF << (i*4));
 }
 
 void EmuInstance::keyReleaseAll()
 {
     keyInputMask = 0xFFF;
     keyHotkeyMask = 0;
+    keyPluginMask = 0;
 }
 
-bool EmuInstance::joystickButtonDown(int val)
+Sint16 EmuInstance::joystickButtonDown(int val)
 {
-    if (val == -1) return false;
+    if (val == -1) return 0;
 
     bool hasbtn = ((val & 0xFFFF) != 0xFFFF);
 
@@ -381,14 +489,14 @@ bool EmuInstance::joystickButtonDown(int val)
             else if (hatdir == 0x2) pressed = (hatval & SDL_HAT_RIGHT);
             else if (hatdir == 0x8) pressed = (hatval & SDL_HAT_LEFT);
 
-            if (pressed) return true;
+            if (pressed) return 1;
         }
         else
         {
             int btnnum = val & 0xFFFF;
             Uint8 btnval = SDL_JoystickGetButton(joystick, btnnum);
 
-            if (btnval) return true;
+            if (btnval) return 1;
         }
     }
 
@@ -396,25 +504,25 @@ bool EmuInstance::joystickButtonDown(int val)
     {
         int axisnum = (val >> 24) & 0xF;
         int axisdir = (val >> 20) & 0xF;
-        Sint16 axisval = SDL_JoystickGetAxis(joystick, axisnum);
+        Sint16 axisval = SDL_JoystickGetAxis(joystick, axisnum); // from -32768 to 32767
 
         switch (axisdir)
         {
-            case 0: // positive
-                if (axisval > 16384) return true;
-                break;
+        case 0: // positive
+            if (axisval > 16384) return (axisval >> 10);
+            break;
 
-            case 1: // negative
-                if (axisval < -16384) return true;
-                break;
+        case 1: // negative
+            if (axisval < -16384) return ((~axisval) >> 10);
+            break;
 
-            case 2: // trigger
-                if (axisval > 0) return true;
-                break;
+        case 2: // trigger
+            if (axisval > 0) return 1;
+            break;
         }
     }
 
-    return false;
+    return 0;
 }
 
 void EmuInstance::inputProcess()
@@ -436,14 +544,37 @@ void EmuInstance::inputProcess()
     }
 
     joyInputMask = 0xFFF;
+    joyTouchInputMask = 0xFFFF;
     if (joystick)
     {
         for (int i = 0; i < 12; i++)
             if (joystickButtonDown(joyMapping[i]))
                 joyInputMask &= ~(1 << i);
+        for (int i = 0; i < 4; i++) {
+            Sint16 joyValue = joystickButtonDown(touchJoyMapping[i]);
+            if (joyValue != 0)
+                joyTouchInputMask &= ~(joyValue << (i*4));
+        }
     }
 
     inputMask = keyInputMask & joyInputMask;
+    touchInputMask = keyTouchInputMask & joyTouchInputMask;
+
+    joyPluginMask = 0;
+    if (joystick)
+    {
+        if (plugin != nullptr && plugin->isReady())
+        {
+            for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
+                if (joystickButtonDown(pluginJoyMapping[i]))
+                    joyPluginMask |= (1 << i);
+        }
+    }
+
+    pluginMask = keyPluginMask | joyPluginMask;
+    pluginPress = pluginMask & ~lastPluginMask;
+    pluginRelease = lastPluginMask & ~pluginMask;
+    lastPluginMask = pluginMask;
 
     joyHotkeyMask = 0;
     if (joystick)

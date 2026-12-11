@@ -18,6 +18,7 @@
 			"features": [ "alsa" ]
 		},
 		"libarchive",
+		"libflac",
 		"zstd",
 		"enet",
 		{
@@ -28,6 +29,7 @@
 			"name": "libslirp",
 			"platform": "linux"
 		},
+		"lua",
 		"faad2",
 		"pkgconf",
 		{ "name": "pkgconf", "host": true },
@@ -61,6 +63,7 @@
 				},
 				{
 					"name": "qtmultimedia",
+					"features": ["widgets"],
 					"default-features": false
 				},
 				{

@@ -103,9 +103,11 @@ void SetupDefaultTexParams(GLuint tex)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 }
 
-GLRenderer3D::GLRenderer3D(melonDS::GPU3D& gpu3D, GLRenderer& parent) noexcept :
-    Renderer3D(gpu3D), Parent(parent), Texcache(gpu3D.GPU, TexcacheOpenGLLoader(false))
+GLRenderer3D::GLRenderer3D(melonDS::GPU3D& gpu3D, Plugins::Plugin* plugin, GLRenderer& parent) noexcept :
+    Renderer3D(gpu3D), Parent(parent), Texcache(gpu3D.GPU, plugin, TexcacheOpenGLLoader(false))
 {
+    GamePlugin = plugin;
+
     ClearBitmap[0] = new u32[256*256];
     ClearBitmap[1] = new u32[256*256];
 
@@ -498,6 +500,8 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
     {
         RendererPolygon* rp = &polygons[i];
         Polygon* poly = rp->PolyData;
+        u32* polyVptr = vptr;
+        bool betterPolygons = BetterPolygons;
 
         rp->IndicesOffset = iidx;
         rp->NumIndices = 0;
@@ -560,7 +564,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 else
                 {
                     u32* halp;
-                    Texcache.GetTexture(texparam, texpal, curtexid, curtexlayer, halp);
+                    Texcache.GetTexture(texparam, texwidth, texheight, texpal, curtexid, curtexlayer, halp);
                     curtexlayer |= 0xFFFF0000;
                 }
             }
@@ -630,7 +634,27 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         {
             rp->PrimType = GL_TRIANGLES;
 
-            if (!BetterPolygons)
+            if (betterPolygons)
+            {
+                u32* tmpVptr = vptr;
+                for (u32 j = 0; j < poly->NumVertices; j++)
+                {
+                    Vertex* vtx = poly->Vertices[j];
+                    tmpVptr = SetupVertex(poly, j, vtx, vtxattr, curtexlayer, tmpVptr);
+                }
+
+                s32 scaledPositions[10][2];
+                for (int i = 0; i < poly->NumVertices; i++)
+                {
+                    u32 polyXY = polyVptr[i*7];
+                    scaledPositions[i][0] = polyXY & 0xFFFF;
+                    scaledPositions[i][1] = (polyXY >> 16) & 0xFFFF;
+                }
+
+                betterPolygons = !GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, poly);
+            }
+
+            if (!betterPolygons)
             {
                 // regular triangle-splitting
 
@@ -767,6 +791,28 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         IndexBuffer[eidx++] = vidx_cur;
         IndexBuffer[eidx++] = vidx_first;
         rp->NumEdgeIndices += 2;
+
+        {
+            int indexOffset = (poly->Type != 1 && poly->NumVertices != 3 && betterPolygons) ? 1 : 0;
+
+            s32 scaledPositions[10][2];
+            for (int i = 0; i < poly->NumVertices + indexOffset; i++)
+            {
+                u32 polyXY = polyVptr[i*7];
+                scaledPositions[i][0] = polyXY & 0xFFFF;
+                scaledPositions[i][1] = (polyXY >> 16) & 0xFFFF;
+            }
+
+            GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, poly);
+
+            for (int i = 0; i < poly->NumVertices + indexOffset; i++)
+            {
+                s32 x = std::min(std::max(scaledPositions[i][0], 0), 256*ScaleFactor);
+                s32 y = std::min(std::max(scaledPositions[i][1], 0), 192*ScaleFactor);
+                u32 polyXY = x | (y << 16);
+                polyVptr[i*7] = polyXY;
+            }
+        }
     }
 
     NumVertices = vidx;

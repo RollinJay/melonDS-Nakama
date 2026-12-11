@@ -37,13 +37,15 @@
 #include "Config.h"
 #include "MPInterface.h"
 
+#include "MainWindow/MainWindowSettings.h"
 
 class EmuInstance;
 class EmuThread;
+class LuaConsoleDialog;
 
 const int kMaxRecentROMs = 10;
 
-class MainWindow : public QMainWindow
+class MainWindow : public MainWindowSettings
 {
     Q_OBJECT
 
@@ -53,6 +55,9 @@ public:
 
     EmuInstance* getEmuInstance() { return emuInstance; }
     Config::Table& getWindowConfig() { return windowCfg; }
+
+    LuaConsoleDialog* getLuaDialog() { return luaDialog; }
+
     int getWindowID() { return windowID; }
 
     bool winHasMenu() { return hasMenu; }
@@ -102,6 +107,8 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
+    void showGame();
+
 signals:
     void screenLayoutChange();
 
@@ -115,7 +122,9 @@ private slots:
     void onInsertGBACart();
     void onInsertGBAAddon();
     void onEjectGBACart();
+    void onLuaSaveState(const QString& filename);
     void onSaveState();
+    void onLuaLoadState(const QString& filename);
     void onLoadState();
     void onUndoStateLoad();
     void onImportSavefile();
@@ -126,6 +135,7 @@ private slots:
     void onStop();
     void onFrameStep();
     void onOpenPowerManagement();
+    void onOpenLuaScript();
     void onOpenDateTime();
     void onDateTimeDialogFinished(int res);
     void onEnableCheats(bool checked);
@@ -148,6 +158,7 @@ private slots:
     void onEmuSettingsDialogFinished(int res);
     void onOpenInputConfig();
     void onInputConfigFinished(int res);
+    void onOpenPluginSettings();
     void onOpenVideoSettings();
     void onOpenCameraSettings();
     void onCameraSettingsFinished(int res);
@@ -187,6 +198,8 @@ private slots:
     void onEmuPause(bool pause);
     void onEmuReset();
 
+    void onUpdatePluginSettings();
+
     void onUpdateVideoSettings(bool glchange);
 
     void onFullscreenToggled();
@@ -225,6 +238,7 @@ private:
 
     EmuInstance* emuInstance;
     EmuThread* emuThread;
+    LuaConsoleDialog* luaDialog=nullptr;
 
     Config::Table& globalCfg;
     Config::Table& localCfg;
@@ -270,10 +284,12 @@ public:
     QAction* actNPStartClient;
     QAction* actNPTest;
 
+    QAction* actPluginSettings;
     QAction* actEmuSettings;
 #ifdef __APPLE__
     QAction* actPreferences;
 #endif
+    QAction* actLuaScript;
     QAction* actInputConfig;
     QAction* actVideoSettings;
     QAction* actCameraSettings;

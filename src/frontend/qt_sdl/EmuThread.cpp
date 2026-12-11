@@ -16,6 +16,8 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
+#include "plugins/PluginManager.h"
+
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
@@ -77,6 +79,8 @@ EmuThread::~EmuThread() = default;
 
 void EmuThread::attachWindow(MainWindow* window)
 {
+    mainWindow = window;
+
     connect(this, SIGNAL(windowTitleChange(QString)), window, SLOT(onTitleUpdate(QString)));
     connect(this, SIGNAL(windowEmuStart()), window, SLOT(onEmuStart()));
     connect(this, SIGNAL(windowEmuStop()), window, SLOT(onEmuStop()));
@@ -92,6 +96,21 @@ void EmuThread::attachWindow(MainWindow* window)
     {
         connect(this, SIGNAL(windowLimitFPSChange()), window->actLimitFramerate, SLOT(trigger()));
         connect(this, SIGNAL(swapScreensToggle()), window->actScreenSwap, SLOT(trigger()));
+    }
+
+    if (window->getWindowID() == 0)
+    {
+        connect(this, SIGNAL(windowStartBgmMusic(quint16, quint8, bool, quint32, QString)), window, SLOT(asyncStartBgmMusic(quint16, quint8, bool, quint32, QString)));
+        connect(this, SIGNAL(windowStopBgmMusic(quint16, bool, quint32)), window, SLOT(asyncStopBgmMusic(quint16, bool, quint32)));
+        connect(this, SIGNAL(windowPauseBgmMusic()), window, SLOT(asyncPauseBgmMusic()));
+        connect(this, SIGNAL(windowUnpauseBgmMusic()), window, SLOT(asyncUnpauseBgmMusic()));
+        connect(this, SIGNAL(windowUpdateBgmMusicVolume(quint8)), window, SLOT(asyncUpdateBgmMusicVolume(quint8)));
+        connect(this, SIGNAL(windowStopAllBgm()), window, SLOT(asyncStopAllBgm()));
+
+        connect(this, SIGNAL(windowStartVideo(QString)), window, SLOT(asyncStartVideo(QString)));
+        connect(this, SIGNAL(windowStopVideo()), window, SLOT(asyncStopVideo()));
+        connect(this, SIGNAL(windowPauseVideo()), window, SLOT(asyncPauseVideo()));
+        connect(this, SIGNAL(windowUnpauseVideo()), window, SLOT(asyncUnpauseVideo()));
     }
 }
 
@@ -112,6 +131,21 @@ void EmuThread::detachWindow(MainWindow* window)
     {
         disconnect(this, SIGNAL(windowLimitFPSChange()), window->actLimitFramerate, SLOT(trigger()));
         disconnect(this, SIGNAL(swapScreensToggle()), window->actScreenSwap, SLOT(trigger()));
+    }
+
+    if (window->getWindowID() == 0)
+    {
+        disconnect(this, SIGNAL(windowStartBgmMusic(quint16, quint8, bool, quint32, QString)), window, SLOT(asyncStartBgmMusic(quint16, quint8, bool, quint32, QString)));
+        disconnect(this, SIGNAL(windowStopBgmMusic(quint16, bool, quint32)), window, SLOT(asyncStopBgmMusic(quint16, bool, quint32)));
+        disconnect(this, SIGNAL(windowPauseBgmMusic()), window, SLOT(asyncPauseBgmMusic()));
+        disconnect(this, SIGNAL(windowUnpauseBgmMusic()), window, SLOT(asyncUnpauseBgmMusic()));
+        disconnect(this, SIGNAL(windowUpdateBgmMusicVolume(quint8)), window, SLOT(asyncUpdateBgmMusicVolume(quint8)));
+        disconnect(this, SIGNAL(windowStopAllBgm()), window, SLOT(asyncStopAllBgm()));
+
+        disconnect(this, SIGNAL(windowStartVideo(QString)), window, SLOT(asyncStartVideo(QString)));
+        disconnect(this, SIGNAL(windowStopVideo()), window, SLOT(asyncStopVideo()));
+        disconnect(this, SIGNAL(windowPauseVideo()), window, SLOT(asyncPauseVideo()));
+        disconnect(this, SIGNAL(windowUnpauseVideo()), window, SLOT(asyncUnpauseVideo()));
     }
 }
 
@@ -181,6 +215,69 @@ void EmuThread::run()
             netplayStep();
             handleMessages();
             continue;
+        }
+
+        auto nds = emuInstance->getNDS();
+        auto rom = nds != nullptr ? nds->NDSCartSlot.GetCart() : nullptr;
+        if (rom != nullptr) {
+            u32 gamecode = rom->GetHeader().GameCodeAsU32();
+            bool shouldLoadPlugin = emuInstance->plugin == nullptr || emuInstance->plugin->getGameCode() != gamecode;
+            if (shouldLoadPlugin)
+            {
+                emuInstance->plugin = Plugins::PluginManager::load(gamecode);
+                emuInstance->plugin->setNds(emuInstance->getNDS());
+                emuInstance->plugin->onLoadROM();
+            }
+            bool shouldStartPlugin = emuInstance->plugin->shouldStartPlugin;
+            if (shouldStartPlugin)
+            {
+                lastVideoRenderer = -1;
+                videoSettingsDirty = true;
+
+                emit windowStopAllBgm();
+                emuInstance->plugin->shouldStartPlugin = false;
+                emuInstance->plugin->shouldInvalidateConfigs = true;
+                emuInstance->plugin->muteBGMs = emuInstance->instanceID > 0;
+            }
+            if (emuInstance->plugin->shouldInvalidateConfigs)
+            {
+                emuInstance->plugin->shouldInvalidateConfigs = false;
+                emuInstance->plugin->loadConfigs([cfg = globalCfg](const std::string& path){
+                    Config::Table& ref = const_cast <Config::Table&>(cfg);
+                    return ref.GetBool(path);
+                },
+                [cfg = globalCfg](const std::string& path){
+                    Config::Table& ref = const_cast <Config::Table&>(cfg);
+                    return ref.GetInt(path);
+                },
+                [cfg = globalCfg](const std::string& path){
+                    Config::Table& ref = const_cast <Config::Table&>(cfg);
+                    return ref.GetString(path);
+                });
+            }
+            if (shouldStartPlugin)
+            {
+                if (emuInstance->plugin->shouldStartInFullscreen()) {
+                    emit windowFullscreenToggle();
+                }
+                emuInstance->inputLoadConfig();
+
+                printf("Loading plugin %s for game code %u\n", typeid(*emuInstance->plugin).name(), gamecode);
+            }
+
+            emuInstance->plugin->applyTouchKeyMaskToTouchControls(&emuInstance->touchX,
+                &emuInstance->touchY, &emuInstance->isTouching, emuInstance->touchInputMask);
+            emuInstance->plugin->applyHotkeyToInputMaskOrTouchControls(&emuInstance->inputMask, &emuInstance->touchX,
+                &emuInstance->touchY, &emuInstance->isTouching, &emuInstance->hotkeyMask, &emuInstance->hotkeyPress);
+            emuInstance->plugin->applyAddonKeysToInputMaskOrTouchControls(&emuInstance->inputMask, &emuInstance->touchX,
+                &emuInstance->touchY, &emuInstance->isTouching, &emuInstance->pluginMask, &emuInstance->pluginPress);
+            
+            if (!emuInstance->isRumbling && emuInstance->plugin->shouldRumble()) {
+                emuInstance->inputRumbleStart(1000); // duration in ms
+            }
+            if (emuInstance->isRumbling && !emuInstance->plugin->shouldRumble()) {
+                emuInstance->inputRumbleStop();
+            }
         }
 
         if (emuInstance->hotkeyPressed(HK_FrameLimitToggle)) emit windowLimitFPSChange();
@@ -277,7 +374,6 @@ void EmuThread::run()
                 emuInstance->renderLock.unlock();
             }
 
-            // process input and hotkeys
             emuInstance->nds->SetKeyMask(emuInstance->inputMask);
 
             if (emuInstance->isTouching)
@@ -291,6 +387,9 @@ void EmuThread::run()
                 emuInstance->nds->SetLidClosed(lid);
                 emuInstance->osdAddMessage(0, lid ? "Lid closed" : "Lid opened");
             }
+
+            refreshPluginGameScene();
+            bool shouldRenderFrame = emuInstance->plugin->shouldRenderFrame();
 
             // auto screen layout
             {
@@ -337,6 +436,8 @@ void EmuThread::run()
                 nlines = emuInstance->nds->RunFrame();
             }
 
+            refreshPluginState();
+
             if (emuInstance->ndsSave)
                 emuInstance->ndsSave->CheckFlush();
 
@@ -346,7 +447,11 @@ void EmuThread::run()
             if (emuInstance->firmwareSave)
                 emuInstance->firmwareSave->CheckFlush();
 
-            emuInstance->drawScreen();
+            if (shouldRenderFrame)
+            {
+                emuInstance->plugin->buildShapes();
+                emuInstance->drawScreen();
+            }
 
 #ifdef MELONCAP
             MelonCap::Update();
@@ -364,7 +469,7 @@ void EmuThread::run()
 
             if (emuInstance->hotkeyPressed(HK_AudioMuteToggle)) emuInstance->toggleAudioMute();
 
-            bool enablefastforward = emuInstance->hotkeyDown(HK_FastForward) | emuInstance->fastForwardToggled;
+            bool enablefastforward = (emuInstance->hotkeyDown(HK_FastForward) | emuInstance->fastForwardToggled) || pluginShouldFastForward();
             bool enableslowmo = emuInstance->hotkeyDown(HK_SlowMo) | emuInstance->slowmoToggled;
 
             if (useOpenGL)
@@ -466,9 +571,16 @@ void EmuThread::run()
             SDL_Delay(75);
 
             emuInstance->drawScreen();
+
+            if (emuInstance->plugin != nullptr) {
+                refreshPluginState();
+            }
         }
 
         handleMessages();
+
+        //Lua Script Stuff (-for now happens at the end of each frame regardless of emuStatus)
+        emit signalLuaUpdate();
     }
 
     // quitting during an online session: end it, and give the instance its own
@@ -741,6 +853,160 @@ void EmuThread::handleMessages()
     }
 }
 
+bool EmuThread::pluginShouldFastForward()
+{
+    return emuInstance->plugin->ShouldTerminateIngameCutscene() && emuInstance->plugin->RunningReplacementCutscene();
+}
+
+void EmuThread::refreshPluginGameScene()
+{
+    bool updated = emuInstance->plugin->refreshGameScene();
+    if (updated && SHOW_GAME_SCENE)
+    {
+        emuInstance->osdAddMessage(0, emuInstance->plugin->getGameSceneName());
+    }
+}
+
+void EmuThread::refreshPluginState()
+{
+    bool enableInvisibleFastMode = false;
+    bool disableInvisibleFastMode = false;
+
+     // Background music replacement
+    {
+        auto* plugin = emuInstance->plugin;
+
+        if (!plugin->muteBGMs) {
+            if (plugin->shouldStopBackgroundMusic()) {
+                u16 bgm = plugin->getBackgroundMusicToStop();
+                bool bShouldStoreResumePos = plugin->getStoreBackgroundMusicPosition();
+                u32 fadeOutDuration = plugin->getBackgroundMusicFadeOutToApply();
+                emit windowStopBgmMusic(bgm, bShouldStoreResumePos, fadeOutDuration);
+            }
+
+            if (plugin->shouldStartBackgroundMusic()) {
+                u16 bgm = plugin->getCurrentBackgroundMusic();
+                const std::string& path = plugin->getCurrentBackgroundMusicFilePath();
+
+                bool bShouldStoreResumePos = plugin->getResumeFromPositionBackgroundMusic();
+                u8 volume = plugin->getCurrentBgmMusicVolume();
+                u32 delayAtStart = plugin->getBgmDelayAtStart();
+
+                QString filePath = QString::fromUtf8(path.c_str());
+                emit windowStartBgmMusic(bgm, volume, bShouldStoreResumePos, delayAtStart, filePath);
+            }
+
+            if (plugin->shouldPauseBackgroundMusic()) {
+                emit windowPauseBgmMusic();
+            }
+
+            if (plugin->shouldResumeBackgroundMusic()) {
+                emit windowUnpauseBgmMusic();
+            }
+
+            if (plugin->shouldUpdateBackgroundMusicVolume()) {
+                u8 volume = plugin->getCurrentBgmMusicVolume();
+                emit windowUpdateBgmMusicVolume(volume);
+            }
+        }
+    }
+
+    if (emuInstance->plugin->isMouseCursorGrabbed()) {
+        QPoint point = mainWindow->panel->mapToGlobal(mainWindow->panel->rect().center());
+        QCursor::setPos(point);
+    }
+    if (emuInstance->plugin->ShouldGrabMouseCursor()) {
+        mainWindow->panel->setMouseTracking(true);
+        mainWindow->panel->grabMouse();
+        mainWindow->panel->setCursor(Qt::BlankCursor);
+    }
+    if (emuInstance->plugin->ShouldReleaseMouseCursor()) {
+        mainWindow->panel->unsetCursor();
+        mainWindow->panel->releaseMouse();
+    }
+
+
+    if (emuInstance->plugin->ShouldStopReplacementCutscene()) {
+        emit windowStopVideo();
+    }
+
+    if (emuInstance->plugin->ShouldPauseReplacementCutscene()) {
+        emit windowPauseVideo();
+    }
+
+    if (emuInstance->plugin->ShouldUnpauseReplacementCutscene()) {
+        emit windowUnpauseVideo();
+    }
+
+    if (emuInstance->plugin->ShouldReturnToGameAfterCutscene()) {
+        emuStatus = emuStatus_Running;
+        disableInvisibleFastMode = true;
+    }
+
+    if (emuInstance->plugin->ShouldUnmuteAfterCutscene()) {
+        emuStatus = emuStatus_Running;
+        disableInvisibleFastMode = true;
+    }
+
+
+    if (emuInstance->plugin->ShouldTerminateIngameCutscene()) {
+        enableInvisibleFastMode = true;
+    }
+
+    if (emuInstance->plugin->ShouldStartReplacementCutscene()) {
+        auto cutscene = emuInstance->plugin->CurrentCutscene();
+        if (cutscene != nullptr) {
+            std::string path = emuInstance->plugin->replacementCutsceneFilePath(cutscene);
+            if (path != "") {
+                // disabling fast-foward, otherwise it will affect the cutscenes
+                emuInstance->setVSyncGL(true);
+
+                emuStatus = emuStatus_Paused;
+                QString filePath = QString::fromUtf8(path.c_str());
+                emit windowStartVideo(filePath);
+            }
+        }
+    }
+
+    if (emuInstance->plugin->StartedReplacementCutscene()) {
+        emuStatus = emuStatus_Running;
+        enableInvisibleFastMode = true;
+    }
+
+    if (emuInstance->plugin->StoppedIngameCutscene()) {
+        emuStatus = emuStatus_Paused;
+    }
+
+    if (enableInvisibleFastMode)
+    {
+        emuInstance->audioVolume = 0;
+
+        emuInstance->targetFPS = 1000.0;
+
+        int newVideoRenderer = renderer3D_Software;
+
+        emuInstance->renderLock.lock();
+        if (videoRenderer != newVideoRenderer) {
+            videoRenderer = newVideoRenderer;
+            updateRenderer();
+        }
+        emuInstance->renderLock.unlock();
+    }
+    if (disableInvisibleFastMode)
+    {
+        Config::Table& globalCfg = emuInstance->getGlobalConfig();
+
+        auto& instcfg = emuInstance->getLocalConfig();
+        emuInstance->audioVolume = instcfg.GetInt("Audio.Volume");
+
+        emuInstance->targetFPS = globalCfg.GetDouble("TargetFPS");
+
+        videoRenderer = globalCfg.GetInt("3D.Renderer");
+
+        videoSettingsDirty = true;
+    }
+}
+
 void EmuThread::changeWindowTitle(char* title)
 {
     emit windowTitleChange(QString(title));
@@ -779,6 +1045,10 @@ void EmuThread::emuRun()
 
 void EmuThread::emuPause(bool broadcast)
 {
+    if (emuInstance->plugin != nullptr && emuInstance->plugin->isReady() && emuInstance->plugin->togglePause()) {
+        return;
+    }
+
     sendMessage(msg_EmuPause);
     waitMessage();
 
@@ -788,6 +1058,10 @@ void EmuThread::emuPause(bool broadcast)
 
 void EmuThread::emuUnpause(bool broadcast)
 {
+    if (emuInstance->plugin != nullptr && emuInstance->plugin->isReady() && emuInstance->plugin->togglePause()) {
+        return;
+    }
+
     sendMessage(msg_EmuUnpause);
     waitMessage();
 
@@ -942,10 +1216,10 @@ void EmuThread::updateRenderer()
                 nds->SetRenderer(std::make_unique<SoftRenderer>(*nds));
                 break;
             case renderer3D_OpenGL:
-                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, false));
+                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, emuInstance->plugin, false));
                 break;
             case renderer3D_OpenGLCompute:
-                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, true));
+                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, emuInstance->plugin, true));
                 break;
             default: __builtin_unreachable();
         }

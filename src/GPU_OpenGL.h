@@ -25,13 +25,15 @@
 #include "GPU3D_OpenGL.h"
 #include "GPU3D_Compute.h"
 
+#include "plugins/Plugin.h"
+
 namespace melonDS
 {
 
 class GLRenderer : public Renderer
 {
 public:
-    GLRenderer(melonDS::NDS& nds, bool compute);
+    GLRenderer(melonDS::NDS& nds, Plugins::Plugin* plugin, bool compute);
     ~GLRenderer() override;
     bool Init() override;
     void Reset() override;
@@ -56,6 +58,8 @@ public:
     void ShaderCompileStep(int& current, int& count) override;
 
 private:
+    Plugins::Plugin* GamePlugin;
+
     friend class GLRenderer2D;
     friend class GLRenderer3D;
     friend class ComputeRenderer3D;

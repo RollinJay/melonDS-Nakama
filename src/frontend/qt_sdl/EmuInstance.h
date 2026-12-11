@@ -29,6 +29,8 @@
 #include "Config.h"
 #include "SaveManager.h"
 
+#include "plugins/Plugin.h"
+
 const int kMaxWindows = 4;
 
 enum
@@ -144,6 +146,7 @@ public:
 
     static const char* buttonNames[12];
     static const char* hotkeyNames[HK_MAX];
+    static const char* touchButtonNames[4];
 
     void inputInit();
     void inputDeInit();
@@ -155,9 +158,18 @@ public:
     float inputMotionQuery(melonDS::Platform::MotionQueryType type);
 
     void setJoystick(int id);
+    void setJoystickByUniqueId(int uniqueId);
     int getJoystickID() { return joystickID; }
+    int getJoystickUniqueID() { return joystickUniqueID; }
+    int getJoystickUniqueIdById(int id);
+    int getJoystickIdByUniqueId(int uniqueId);
     SDL_Joystick* getJoystick() { return joystick; }
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
+
+    std::vector<int> heldKeys;
+    std::vector<int> keyStrokes;
+
+    Plugins::Plugin* plugin = nullptr;
 
     void touchScreen(int x, int y);
     void releaseScreen();
@@ -255,7 +267,6 @@ private:
 
     void openJoystick();
     void closeJoystick();
-    bool joystickButtonDown(int val);
 
     void inputProcess();
 
@@ -267,6 +278,9 @@ private:
     void saveRTCData();
     void setDateTime();
     void syncRTC();
+
+    melonDS::u32 gameCodeFromNdsFileAtPath(QStringList filepath);
+    std::string ndsSaveFilePath();
 
     bool deleting;
 
@@ -312,6 +326,9 @@ public:
     bool fastForwardToggled;
     bool slowmoToggled;
     bool doAudioSync;
+
+    melonDS::u32 getInputMask(){return inputMask;}
+    Sint16 joystickButtonDown(int val);
 private:
 
     std::unique_ptr<melonDS::Savestate> backupState;
@@ -363,8 +380,13 @@ private:
     int joyMapping[12];
     int hkKeyMapping[HK_MAX];
     int hkJoyMapping[HK_MAX];
+    int pluginKeyMapping[PLUGIN_ADDON_KEYS_ARRAY_SIZE_LIMIT];
+    int pluginJoyMapping[PLUGIN_ADDON_KEYS_ARRAY_SIZE_LIMIT];
+    int touchKeyMapping[4];
+    int touchJoyMapping[4];
 
     int joystickID;
+    int joystickUniqueID;
     SDL_Joystick* joystick;
     SDL_GameController* controller;
     bool hasAccelerometer = false;
@@ -380,7 +402,14 @@ private:
     melonDS::u32 hotkeyMask, lastHotkeyMask;
     melonDS::u32 hotkeyPress, hotkeyRelease;
 
+    melonDS::u32 keyPluginMask, joyPluginMask;
+    melonDS::u32 pluginMask, lastPluginMask;
+    melonDS::u32 pluginPress, pluginRelease;
+    melonDS::u32 keyTouchInputMask, joyTouchInputMask;
+
     melonDS::u32 inputMask;
+    melonDS::u32 touchInputMask;
+    melonDS::u32 pluginInputMask;
 
     bool isTouching;
     melonDS::u16 touchX, touchY;

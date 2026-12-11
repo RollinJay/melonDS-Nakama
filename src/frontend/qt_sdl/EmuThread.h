@@ -35,6 +35,7 @@
 
 #include "NDSCart.h"
 #include "GBACart.h"
+#include "plugins/Plugin.h"
 
 namespace melonDS
 {
@@ -210,7 +211,23 @@ signals:
     // different games, a desync, ...)
     void netplayEnded(QString reason, bool failed);
 
+    void signalLuaUpdate();
+
+    void windowStartBgmMusic(quint16 bgmId, quint8 volume, bool bStoreResumePos, quint32 delayAtStart, QString filePath);
+    void windowStopBgmMusic(quint16 bgmId, bool bStoreResumePos, quint32 fadeOutDuration);
+    void windowPauseBgmMusic();
+    void windowUnpauseBgmMusic();
+    void windowUpdateBgmMusicVolume(quint8 volume);
+    void windowStopAllBgm();
+
+    void windowStartVideo(QString videoFilePath);
+    void windowStopVideo();
+    void windowPauseVideo();
+    void windowUnpauseVideo();
+
 private:
+    MainWindow* mainWindow;
+
     void handleMessages();
 
     void updateRenderer();
@@ -260,6 +277,10 @@ private:
     double netNextFrame = 0;
     double netMeasureStart = 0;
     unsigned netFrames = 0;
+
+    bool pluginShouldFastForward();
+    void refreshPluginGameScene();
+    void refreshPluginState();
 
     int lastVideoRenderer = -1;
 
