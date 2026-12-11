@@ -19,7 +19,7 @@ The goal is to do things right and fast, akin to blargSNES (but hopefully better
 
 ## About this fork
 
-This fork of [melonDS](https://github.com/melonDS-emu/melonDS) adds online play: the local wireless multiplayer of DS games, played over the internet by two players, each on their own computer with their own copy of the game. The license is unchanged (GPL version 3 or later, see [Licenses](#licenses)).
+This fork of [melonDS](https://github.com/melonDS-emu/melonDS) adds online play: the local wireless multiplayer of DS games, played over the internet by two players, each on their own computer with their own copy of the game. It also runs [melonMix](#melonmix-support) projects, which remake how a game looks and plays. The license is unchanged (GPL version 3 or later, see [Licenses](#licenses)).
 
 **What it adds**
 
@@ -38,6 +38,16 @@ This fork of [melonDS](https://github.com/melonDS-emu/melonDS) adds online play:
 **Downloads**: the [nightly release](https://github.com/RollinJay/melonDS-test/releases/tag/nightly) holds builds of `master`, made at 8 PM Pacific time on each night that follows new commits: AppImages for Linux (x86_64, aarch64); Windows (x86_64, arm64); macOS (one app for Intel and Apple silicon); FreeBSD, NetBSD and OpenBSD (x86_64; the program alone, which uses the system's Qt 6 and other libraries). A nightly is published only when the Linux x86_64, Windows x86_64 and macOS builds succeed; another build that failed is left out, and the release notes name it. These are automatic builds, not stable releases; `SHA256SUMS.txt` lists their checksums. To build it yourself, follow [BUILD.md](./BUILD.md); the online play code is always built in.
 
 **Details**: [docs/NETPLAY.md](docs/NETPLAY.md) explains how it works, how to play through a server, by direct connection and from a launcher, the command-line options, how to run a server, the limits, and measured speed.
+
+### melonMix support
+
+[melonMix](https://github.com/vitor251093/KHMelonMix) is a melonDS fork with plugins that rebuild a game for the computer: both screens merged into one, high resolution textures, replacement music and cutscenes, extra buttons. This fork has its plugin system, so melonMix projects can be built on it:
+
+- **Texture packs**, for any game: export its 3D textures, edit them, and put them back, with nothing to program.
+- **Lua plugins** (System > Lua Script): scripts that change the screen layout and read the game's memory, without rebuilding melonDS.
+- **C++ plugins**, built in: the whole of it. melonMix's own, for the DS Kingdom Hearts games, Harvest Moon DS Cute and Metroid Prime Hunters, are included, without their assets.
+
+Textures and layouts need an OpenGL renderer. Games without a plugin run as before, and plugins stop during an online session. [docs/MELONMIX.md](docs/MELONMIX.md) explains how to make a project.
 
 ## How to use
 
@@ -78,6 +88,7 @@ See [BUILD.md](./BUILD.md) for build instructions.
  * Martin for GBAtek, a good piece of documentation
  * Cydrak for the extra 3D GPU research
  * limittox for the icon
+ * [VitorMM and the melonMix contributors](https://github.com/vitor251093/KHMelonMix) for the plugin system
  * All of you comrades who have been testing melonDS, reporting issues, suggesting shit, etc
 
 ## Licenses
