@@ -832,6 +832,11 @@ void Save()
 }
 
 
+bool HasKey(const std::string& key)
+{
+    return RootTable.is_table() && RootTable.contains(key);
+}
+
 Table GetLocalTable(int instance)
 {
     if (instance == -1)

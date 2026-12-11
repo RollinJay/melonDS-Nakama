@@ -146,7 +146,7 @@ std::string PluginHarvestMoonDsCute::localizationFilePath(std::string language) 
     std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
     std::filesystem::path fullPath = _assetsFolderPath / "localization" / assetsRegionSubfolderName / filename;
     if (std::filesystem::exists(fullPath)) {
-        return fullPath.string();
+        return fullPath.u8string();
     }
 
     return "";

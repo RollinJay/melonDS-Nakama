@@ -21,6 +21,9 @@
 #include <functional>
 #include <math.h>
 #include <filesystem>
+#include <string>
+#include <vector>
+#include <map>
 
 #include "../GPU3D.h"
 #include "../NDS.h"
@@ -64,62 +67,32 @@ enum EMidiState : u8 {
 struct TextureEntryScene
 {
     std::string path;
-    std::string fullPath;
-    u32 time;
+    std::string fullPath; // empty when the file does not exist
+    u32 time = 0;         // in frames
 };
 
 struct TextureEntry
 {
-    std::string type;
-    u32 totalScenes;
-    TextureEntryScene scenes[1000];
+    static constexpr int MaxScenes = 1000;
 
-    u32 sceneIndex;
+    std::string type = "static";
+    std::vector<TextureEntryScene> scenes;
 
-    void setPath(std::string _path) {
-        type = "static";
-        totalScenes = 1;
-        sceneIndex = 0;
-        scenes[0].path = _path;
+    TextureEntryScene& scene(int index) {
+        if (scenes.size() <= (size_t)index) scenes.resize(index + 1);
+        return scenes[index];
     }
 
-    void setFullPath(std::string _path) {
-        scenes[0].fullPath = _path;
-    }
+    void setPath(const std::string& _path) { scene(0).path = _path; }
+    void setFullPath(const std::string& _path) { scene(0).fullPath = _path; }
+    void setType(const std::string& _type) { type = _type; }
 
-    void setType(std::string _type) {
-        type = _type;
-        sceneIndex = 0;
-    }
+    static bool validScene(int index) { return index >= 0 && index < MaxScenes; }
+    void setFramePath(int index, const std::string& _path) { scene(index).path = _path; }
+    void setFrameFullPath(int index, const std::string& _path) { scene(index).fullPath = _path; }
+    void setFrameTime(int index, u32 _time) { scene(index).time = (_time * 60) / 1000; }
 
-    void setFramePath(int index, std::string _path) {
-        totalScenes = totalScenes > (index + 1) ? totalScenes : (index + 1);
-        scenes[index].path = _path;
-    }
-
-    void setFrameFullPath(int index, std::string _path) {
-        totalScenes = totalScenes > (index + 1) ? totalScenes : (index + 1);
-        scenes[index].fullPath = _path;
-    }
-
-    void setFrameTime(int index, u32 _time) {
-        totalScenes = totalScenes > (index + 1) ? totalScenes : (index + 1);
-        scenes[index].time = (_time * 60) / 1000;
-    }
-
-    TextureEntryScene& getLastScene() {
-        return scenes[sceneIndex];
-    }
-
-    TextureEntryScene& getNextScene() {
-        if (type == "animation") {
-            if (totalScenes == ++sceneIndex) {
-                sceneIndex = 0;
-            }
-            return scenes[sceneIndex];
-        }
-        return scenes[sceneIndex];
-    }
+    bool isAnimation() const { return type == "animation" && scenes.size() > 1; }
 };
 
 
@@ -136,6 +109,14 @@ public:
         return GameCode;
     };
     static bool isCart(u32 gameCode) {return true;};
+
+    /// Whether this is the plugin of a game that has no plugin of its own: the
+    /// game must then run as it does without plugins.
+    virtual bool isStock() const { return false; }
+
+    /// Whether the renderer needs to know about this plugin: to use its shaders
+    /// and shapes, or to replace or export the game's textures.
+    bool needsRenderer() { return !isStock() || replacesOrExportsTextures(); }
 
     int DefaultCameraSensitivity = 3;
 
@@ -172,6 +153,8 @@ public:
     virtual void gpuOpenGL_FinalPassFS_initVariables(GLuint CompShader);
     virtual void gpuOpenGL_FinalPassFS_updateVariables(GLuint CompShader);
 
+    /// Whether any of the frame's 3D shapes may change polygons.
+    bool changesPolygons() const { return EnhancedGraphics && !current3DShapes.empty(); }
     virtual bool gpuOpenGL_applyChangesToPolygonVertex(int resolutionScale, s32 scaledPositions[10][2], melonDS::Polygon* polygon, float xCenter, float yCenter, ShapeData3D shape, int vertexIndex);
     virtual bool gpuOpenGL_applyChangesToPolygon(int resolutionScale, s32 scaledPositions[10][2], melonDS::Polygon* polygon);
 
@@ -209,7 +192,12 @@ public:
 
     virtual std::string textureIndexFilePath();
     virtual std::map<std::string, TextureEntry>& getTexturesIndex();
-    virtual TextureEntry& textureById(std::string texture);
+    /// The replacement of a texture: from index.ini, or a file of that name in
+    /// the textures folder. nullptr when there is none.
+    const TextureEntry* textureById(const std::string& texture);
+    /// Whether this game has a textures folder, or its textures are to be exported.
+    bool replacesOrExportsTextures();
+    static const char* skipUtf8Bom(const char* line);
     virtual std::string tmpTextureFilePath(std::string texture);
 
     virtual std::string replacementCutsceneFilePath(CutsceneEntry* cutscene) {return "";}
@@ -357,7 +345,6 @@ public:
 
     void replacementTexturesToggle() {
         DisableReplacementTextures = !DisableReplacementTextures;
-        texturesIndex.clear();
     }
     bool areReplacementTexturesDisabled() {return DisableReplacementTextures;}
 
@@ -365,8 +352,9 @@ public:
 
     static void errorLog(const char* format, ...);
 
-    u32 LastMainRAM[0xFFFFFF];
-    bool MainRAMState[0xFFFFFF];
+    // RAM search (see RAM_SEARCH_ENABLED): allocated when it is first used
+    std::vector<u32> LastMainRAM;
+    std::vector<u8> MainRAMState;
 
     void ramSearch(melonDS::NDS* nds, u32 HotkeyPress);
 protected:
@@ -407,6 +395,13 @@ protected:
     bool _LastTouchScreenMovementWasByPlugin = false;
 
     std::map<std::string, TextureEntry> texturesIndex;
+    bool texturesIndexLoaded = false;
+    int hasTexturesFolder = -1; // -1: not checked yet
+    void forgetTextures() {
+        texturesIndex.clear();
+        texturesIndexLoaded = false;
+        hasTexturesFolder = -1;
+    }
 
     int _StartPressCount = 0;
     int _ReplayLimitCount = 0;

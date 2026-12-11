@@ -226,7 +226,7 @@ signals:
     void windowUnpauseVideo();
 
 private:
-    MainWindow* mainWindow;
+    MainWindow* mainWindow = nullptr;
 
     void handleMessages();
 
@@ -278,6 +278,10 @@ private:
     double netMeasureStart = 0;
     unsigned netFrames = 0;
 
+    void updatePlugin();
+    Plugins::Plugin* pluginForRenderer();
+    Plugins::Plugin* rendererPlugin = nullptr; // what the current renderer was given
+    bool pluginTogglePause();
     bool pluginShouldFastForward();
     void refreshPluginGameScene();
     void refreshPluginState();

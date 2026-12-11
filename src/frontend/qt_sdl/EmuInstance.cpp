@@ -50,9 +50,6 @@
 #include "main.h"
 #include "NetplayOnlineDialog.h"
 
-#include "GPU2D_Soft.h"
-#include "Utils.h"
-
 #include "plugins/PluginManager.h"
 #include "NDSCart/CartSD.h"
 
@@ -137,7 +134,7 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 
     net.RegisterInstance(instanceID);
 
-    plugin = nullptr;
+    loadPlugin(0);
     emuThread = new EmuThread(this);
 
     numWindows = 0;
@@ -1885,37 +1882,15 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         return false;
     }
 
-    u32 gamecode = gameCodeFromNdsFileAtPath(filepath);
-    if (plugin == nullptr || gamecode == 0 || plugin->getGameCode() != gamecode)
+    u32 gamecode = 0;
+    if (filelen >= sizeof(NDSHeader))
     {
-        plugin = Plugins::PluginManager::load(gamecode);
-
-        plugin->loadConfigs([cfg = globalCfg](const std::string& path){
-            Config::Table& ref = const_cast <Config::Table&>(cfg);
-            return ref.GetBool(path);
-        },
-        [cfg = globalCfg](const std::string& path){
-            Config::Table& ref = const_cast <Config::Table&>(cfg);
-            return ref.GetInt(path);
-        },
-        [cfg = globalCfg](const std::string& path){
-            Config::Table& ref = const_cast <Config::Table&>(cfg);
-            return ref.GetString(path);
-        });
-
-        plugin->overrideConfigs([cfg = globalCfg](const std::string& path, bool value){
-            Config::Table& ref = const_cast <Config::Table&>(cfg);
-            ref.SetBool(path, value);
-        },
-        [cfg = globalCfg](const std::string& path, int value){
-            Config::Table& ref = const_cast <Config::Table&>(cfg);
-            ref.SetInt(path, value);
-        },
-        [cfg = globalCfg](const std::string& path, std::string value){
-            Config::Table& ref = const_cast <Config::Table&>(cfg);
-            ref.SetString(path, value);
-        });
+        NDSHeader header {};
+        memcpy(&header, filedata.get(), sizeof(header));
+        gamecode = header.GameCodeAsU32();
     }
+    if (plugin->getGameCode() != gamecode)
+        loadPlugin(gamecode);
 
     ndsSave = nullptr;
 
@@ -2012,9 +1987,6 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
 
     plugin->setNds(nds);
     plugin->onLoadROM();
-
-    // TODO: KH blackmagic3 temporary disabling it
-    //static_cast<GPU2D::SoftRenderer&>(nds->GPU.GetRenderer2D()).setPlugin(plugin);
 
     cartType = 0;
     ndsSave = std::make_unique<SaveManager>(savname);
@@ -2293,22 +2265,55 @@ void EmuInstance::romIcon(const u8 (&data)[512], const u16 (&palette)[16], u32 (
     }
 }
 
-u32 EmuInstance::gameCodeFromNdsFileAtPath(QStringList filepath)
+void EmuInstance::loadPlugin(u32 gameCode)
 {
-    unique_ptr<u8[]> filedata2 = nullptr;
-    u32 filelen2;
-    std::string basepath2;
-    std::string romname2;
+    bool wasStock = plugin == nullptr || plugin->isStock();
 
-    if (!loadROMData(filepath, filedata2, filelen2, basepath2, romname2))
-    {
-        return 0;
-    }
+    Plugins::Plugin* newPlugin = Plugins::PluginManager::load(gameCode);
+    newPlugin->setNds(nds);
+    newPlugin->muteBGMs = instanceID > 0;
+    // nothing to prepare when neither the game nor the one before has a plugin of its own
+    newPlugin->shouldStartPlugin = !(wasStock && newPlugin->isStock());
 
-    auto [cartrom, cartromsize] = PadToPowerOf2(std::move(filedata2), filelen2);
-    NDSHeader header {};
-    memcpy(&header, cartrom.get(), sizeof(header));
-    return header.GameCodeAsU32();
+    plugins.emplace_back(newPlugin);
+    plugin = newPlugin;
+    pluginReloadRequested = false;
+
+    loadPluginConfigs();
+
+    SDL_LockMutex(joyMutex.get());
+    pluginMappings.clear();
+    plugin->overrideConfigs(
+        [this](const std::string& path, bool value) { globalCfg.SetBool(path, value); },
+        [this](const std::string& path, int value)
+        {
+            for (const char* device : {"Joystick.", "Keyboard."})
+            {
+                if (path.rfind(std::string("Instance0.") + device, 0) == 0)
+                {
+                    // the player's own mappings are left alone
+                    if (instanceID == 0)
+                        pluginMappings[device + path.substr(path.rfind('.') + 1)] = value;
+                    return;
+                }
+            }
+            globalCfg.SetInt(path, value);
+        },
+        [this](const std::string& path, std::string value) { globalCfg.SetString(path, value); });
+    SDL_UnlockMutex(joyMutex.get());
+}
+
+void EmuInstance::loadPluginConfigs()
+{
+    // Asking for a value that is not in the configuration adds it there: don't,
+    // for the games without a plugin
+    bool hasConfig = !plugin->isStock() || Config::HasKey(plugin->tomlUniqueIdentifier());
+
+    plugin->loadConfigs(
+        [=](const std::string& path) { return hasConfig && globalCfg.GetBool(path); },
+        [=](const std::string& path) { return hasConfig ? globalCfg.GetInt(path) : 0; },
+        [=](const std::string& path) { return hasConfig ? globalCfg.GetString(path) : std::string(); });
+    plugin->shouldInvalidateConfigs = false;
 }
 
 std::string EmuInstance::ndsSaveFilePath()

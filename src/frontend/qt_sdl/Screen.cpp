@@ -248,12 +248,14 @@ void ScreenPanel::resizeEvent(QResizeEvent* event)
 {
     setupScreenLayout();
     QWidget::resizeEvent(event);
-
-    refreshAspectRatioAndScale();
 }
 
+// called by the emulation thread, as the plugin writes it to the game's memory
 void ScreenPanel::refreshAspectRatioAndScale()
 {
+    Plugins::Plugin* plugin = emuInstance->plugin;
+    if (emuInstance->getEmuThread()->netplayActive() || plugin->isStock() || !plugin->isReady()) return;
+
     auto& cfg = mainWindow->getWindowConfig();
     int screenAspectTop = cfg.GetInt("ScreenAspectTop");
 
@@ -267,13 +269,14 @@ void ScreenPanel::refreshAspectRatioAndScale()
         aspectTop = ((float)((QWidget*)this)->width()) / ((QWidget*)this)->height();
     }
 
-    if (emuInstance->plugin != nullptr && emuInstance->plugin->isReady()) {
-        emuInstance->plugin->setAspectRatio(aspectTop);
+    plugin->setAspectRatio(aspectTop);
+    plugin->setInternalResolutionScale(emuInstance->getGlobalConfig().GetInt("3D.GL.ScaleFactor"));
+}
 
-        auto& globalCfg = emuInstance->getGlobalConfig();
-        int scale = globalCfg.GetInt("3D.GL.ScaleFactor");
-        emuInstance->plugin->setInternalResolutionScale(scale);
-    }
+bool ScreenPanel::pluginTouchCoords(int& x, int& y, bool& touching)
+{
+    if (emuInstance->getEmuThread()->netplayActive()) return false;
+    return emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching);
 }
 
 void ScreenPanel::mousePressEvent(QMouseEvent* event)
@@ -285,7 +288,7 @@ void ScreenPanel::mousePressEvent(QMouseEvent* event)
     int x = event->pos().x();
     int y = event->pos().y();
 
-    if (emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching))
+    if (pluginTouchCoords(x, y, touching))
     {
         touching = true;
         emuInstance->touchScreen(x, y);
@@ -324,7 +327,7 @@ void ScreenPanel::mouseMoveEvent(QMouseEvent* event)
     int x = event->pos().x();
     int y = event->pos().y();
 
-    if (emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching))
+    if (pluginTouchCoords(x, y, touching))
     {
         emuInstance->touchScreen(x, y);
 
@@ -361,7 +364,7 @@ void ScreenPanel::tabletEvent(QTabletEvent* event)
             int y = event->y();
 #endif
 
-            if (emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching))
+            if (pluginTouchCoords(x, y, touching))
             {
                 touching = true;
                 emuInstance->touchScreen(x, y);
@@ -413,7 +416,7 @@ void ScreenPanel::touchEvent(QTouchEvent* event)
             int x = (int)lastPosition.x();
             int y = (int)lastPosition.y();
 
-            if (emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching))
+            if (pluginTouchCoords(x, y, touching))
             {
                 touching = true;
                 emuInstance->touchScreen(x, y);

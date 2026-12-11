@@ -498,7 +498,7 @@ std::string PluginKingdomHeartsDays::saveFilePath()
     std::filesystem::path saveFilePath = KingdomHeartsHDCollection::configFolderPath();
     if (!saveFilePath.empty())
     {
-        saveFilePathStr = saveFilePath.string();
+        saveFilePathStr = saveFilePath.u8string();
     }
     if (saveFilePathStr.empty())
     {
@@ -2804,13 +2804,13 @@ std::string PluginKingdomHeartsDays::replacementCutsceneFilePath(CutsceneEntry* 
     std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
     std::filesystem::path fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
     if (std::filesystem::exists(fullPath)) {
-        return fullPath.string();
+        return fullPath.u8string();
     }
 
     filename = "hd" + std::string(cutscene->DsName) + ".mp4";
     fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
     if (std::filesystem::exists(fullPath)) {
-        return fullPath.string();
+        return fullPath.u8string();
     }
 
     /*
@@ -2820,14 +2820,14 @@ std::string PluginKingdomHeartsDays::replacementCutsceneFilePath(CutsceneEntry* 
         if (std::filesystem::exists(newEpicFolderPath)) {
             std::filesystem::path newEpicFullPath = patchReplacementCutsceneIfNeeded(cutscene, newEpicFolderPath);
             if (newEpicFullPath != "") {
-                return newEpicFullPath.string();
+                return newEpicFullPath.u8string();
             }
         }
         std::filesystem::path newSteamFolderPath = collectionPath / "STEAM" / "Mare" / "MOVIE" / "Days" / "dt";
         if (std::filesystem::exists(newSteamFolderPath)) {
             std::filesystem::path newSteamFullPath = patchReplacementCutsceneIfNeeded(cutscene, newSteamFolderPath);
             if (newSteamFullPath != "") {
-                return newSteamFullPath.string();
+                return newSteamFullPath.u8string();
             }
         }
     }
@@ -2990,7 +2990,7 @@ std::string PluginKingdomHeartsDays::localizationFilePath(std::string language) 
     std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
     std::filesystem::path fullPath = _assetsFolderPath / "localization" / assetsRegionSubfolderName / filename;
     if (std::filesystem::exists(fullPath)) {
-        return fullPath.string();
+        return fullPath.u8string();
     }
 
     return "";

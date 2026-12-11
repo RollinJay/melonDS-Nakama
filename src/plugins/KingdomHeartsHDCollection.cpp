@@ -179,7 +179,7 @@ std::filesystem::path KingdomHeartsHDCollection::steamConfigFolderPathFromDocume
         return empty;
     }
 
-    std::vector<std::string> saveDataFolderNameList = Platform::ContentsOfFolder(saveDatasFolderPath.string(), true, false);
+    std::vector<std::string> saveDataFolderNameList = Platform::ContentsOfFolder(saveDatasFolderPath.u8string(), true, false);
     if (saveDataFolderNameList.empty())
     {
         return empty;
@@ -221,9 +221,9 @@ KingdomHeartsHDCollection::KHMareConfig* KingdomHeartsHDCollection::config()
     }
 
     std::filesystem::path configFilePath = _configFolderPath / "config1525.dat";
-    Platform::FileHandle* configFileHandle = Platform::OpenFile(configFilePath.string(), Platform::FileMode::ReadText);
+    Platform::FileHandle* configFileHandle = Platform::OpenFile(configFilePath.u8string(), Platform::FileMode::ReadText);
 
-    printf("Config file path: %s\n", configFilePath.string().c_str());
+    printf("Config file path: %s\n", configFilePath.u8string().c_str());
 
     auto* config = new KHMareConfig();
     Platform::FileRead(config, sizeof(KHMareConfig), 1, configFileHandle);
@@ -242,7 +242,7 @@ void KingdomHeartsHDCollection::createSignalFile()
     std::filesystem::path signalFilePath = collectionFolderPath / ".melonmix_signal";
     if (!std::filesystem::exists(signalFilePath))
     {
-        Platform::FileHandle* signalHandle = Platform::OpenFile(signalFilePath.string(), Platform::FileMode::Append);
+        Platform::FileHandle* signalHandle = Platform::OpenFile(signalFilePath.u8string(), Platform::FileMode::Append);
         Platform::FileWrite("\n", 1, 1, signalHandle);
         Platform::CloseFile(signalHandle);
     }

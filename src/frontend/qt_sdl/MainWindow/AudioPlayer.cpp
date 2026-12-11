@@ -16,6 +16,9 @@ AudioPlayer::AudioPlayer(QObject *parent, quint16 bgmId)
     , m_bgmId(bgmId)
 {
     qRegisterMetaType<melonMix::AudioPlayer*>("melonMix::AudioPlayer*");
+
+    m_cleanupTimer.setSingleShot(true);
+    connect(&m_cleanupTimer, &QTimer::timeout, this, &AudioPlayer::onFadeOutCompleted);
 }
 
 bool AudioPlayer::loadFile(const QString &fileName)
@@ -56,7 +59,7 @@ void AudioPlayer::createAudioSink(const QAudioDevice& audioOutput) {
 }
 
 void AudioPlayer::restartAudioSink(const QAudioDevice& audioOutput) {
-    if (m_playing && m_audioSource) {
+    if (m_audioOutput && m_audioOutput->state() != QAudio::StoppedState && m_audioSource) {
         m_audioOutput->stop();
         createAudioSink(audioOutput);
         m_audioOutput->start(m_audioSource.get());
@@ -84,10 +87,12 @@ void AudioPlayer::stop(int fadeOutMs)
     if (!m_audioOutput) {
         return;
     }
+    m_playing = false;
     if (fadeOutMs == 0) {
         onFadeOutCompleted();
     } else {
         m_audioSource->startFadeOut(fadeOutMs);
+        m_cleanupTimer.start(fadeOutMs + 2000);
     }
 }
 
@@ -99,10 +104,13 @@ qint64 AudioPlayer::getCurrentPlayingPos() const
 
 void AudioPlayer::onFadeOutCompleted()
 {
+    m_cleanupTimer.stop();
+    if (m_fadeCompleted) return;
+    m_fadeCompleted = true;
+
     if (m_audioOutput) {
         m_audioOutput->stop();
         m_audioSource->onStopped();
-        m_playing = false;
     }
 
     QMetaObject::invokeMethod(parent(), "onBgmFadeOutCompleted", Qt::QueuedConnection, Q_ARG(melonMix::AudioPlayer*, this));

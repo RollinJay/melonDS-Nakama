@@ -26,8 +26,7 @@
 #include <QAudioOutput>
 #include <QMediaDevices>
 #include <QAudioDevice>
-#include <QPushButton>
-#include <initializer_list>
+#include <QTimer>
 
 #include "Config.h"
 
@@ -37,9 +36,8 @@ namespace melonMix {
 class AudioPlayer;
 }
 
-namespace Ui { class MainWindowSettings; }
-class MainWindowSettings;
-
+// The base of the main windows: the game's screen, with a plugin's replacement
+// cutscenes shown in its place, and the replacement background music.
 class MainWindowSettings : public QMainWindow
 {
     Q_OBJECT
@@ -80,33 +78,27 @@ private slots:
 
 protected:
     void onAudioOutputsChanged();
-    void keyPressEvent(QKeyEvent* event) override;
-
-    QWidget* settingsWidget;
-    QStackedWidget* settingWidgetOptions;
-    bool showingSettings;
-
-    void initWidgets();
 
     virtual void showGame() = 0;
 
 private:
-    QScopedPointer<Ui::MainWindowSettings> ui;
     Config::Table& localCfg;
     EmuInstance* emuInstance;
 
     QScopedPointer<QMediaDevices> mediaDevices;
     QAudioDevice currentOutputDevice;
 
-    QScopedPointer<QVideoWidget> playerWidget;
+    // made when they are first needed: most games never do
+    QVideoWidget* playerWidget = nullptr;
     QScopedPointer<QAudioOutput> playerAudioOutput;
-    QScopedPointer<QMediaPlayer> player;
+    QMediaPlayer* player = nullptr;
 
     QList<melonMix::AudioPlayer*> bgmPlayers;
     QScopedPointer<QTimer> delayedBgmStart;
     quint16 bgmToResumeId = 0;
     quint64 bgmToResumePosition = 0;
 
+    void createMediaDevices();
     void createVideoPlayer();
     qreal getBgmMusicVolume(quint8 ramVolume);
 };

@@ -774,8 +774,6 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     onUpdateInterfaceSettings();
 
     updateMPInterface(MPInterface::GetType());
-
-    initWidgets();
 }
 
 MainWindow::~MainWindow()
@@ -832,6 +830,8 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
 void MainWindow::createScreenPanel()
 {
+    ScreenPanel* oldPanel = panel;
+
     auto oldpanel = panel;
     panel = nullptr;
     if (oldpanel) delete oldpanel;
@@ -875,6 +875,11 @@ void MainWindow::createScreenPanel()
         panel->show();
     }
     QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
+    if (oldPanel)
+    {
+        centralWidget->removeWidget(oldPanel);
+        delete oldPanel;
+    }
     centralWidget->addWidget(panel);
     showGame();
 
@@ -957,8 +962,6 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
 
     // TODO!! REMOVE ME IN RELEASE BUILDS!!
     //if (event->key() == Qt::Key_F11) emuInstance->getNDS()->debug(0);
-
-    MainWindowSettings::keyPressEvent(event);
 
     emuInstance->onKeyPress(event);
 }
@@ -1629,6 +1632,7 @@ void MainWindow::onEjectGBACart()
 
 void MainWindow::onLuaSaveState(const QString& filename)
 {
+    if (emuThread->netplayActive()) return;
     emuThread->emuPause();
     emuInstance->saveState(filename.toStdString());
     emuThread->emuUnpause();
@@ -1671,6 +1675,7 @@ void MainWindow::onSaveState()
 
 void MainWindow::onLuaLoadState(const QString& filename)
 {
+    if (emuThread->netplayActive()) return;
     emuThread->emuPause();
     emuInstance->loadState(filename.toStdString());
     emuThread->emuUnpause();

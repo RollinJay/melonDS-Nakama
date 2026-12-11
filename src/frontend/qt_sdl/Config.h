@@ -133,6 +133,9 @@ private:
 bool Load();
 void Save();
 
+/// Whether the configuration has this table or value at its top level.
+bool HasKey(const std::string& key);
+
 Table GetLocalTable(int instance);
 inline Table GetGlobalTable() { return GetLocalTable(-1); }
 

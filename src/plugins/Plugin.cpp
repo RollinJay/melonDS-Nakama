@@ -20,7 +20,8 @@
 
 #include "../OpenGLSupport.h"
 
-#define RAM_SEARCH_ENABLED true
+// a tool for plugin developers: the DSi power and volume hotkeys search the RAM
+#define RAM_SEARCH_ENABLED false
 // #define RAM_SEARCH_SIZE 8
 // #define RAM_SEARCH_SIZE 16
 #define RAM_SEARCH_SIZE 32
@@ -60,65 +61,78 @@ void Plugin::onLoadROM() {
 }
 
 void Plugin::onLoadState() {
-    texturesIndex.clear();
+    forgetTextures();
 
     stopBackgroundMusic(0);
     _SoundtrackState = EMidiState::Stopped;
 }
 
-std::filesystem::path Plugin::gameAssetsFolderPath()
+// The folder holding a folder of assets per game:
+// - the one in the environment variable MELON_MIX_ASSETS
+// - or "assets", in the folder melonDS was started in (on macOS, in its bundle)
+// - or "assets", in melonDS's configuration folder
+static std::filesystem::path findAssetsFolder()
 {
-    std::string assetsFolderName = gameFolderName();
-
-    std::filesystem::path assetsPath = _AssetsFolderPath;
-    if (assetsPath.empty())
+    const char* assetsPathEnv = std::getenv("MELON_MIX_ASSETS");
+    if (assetsPathEnv != nullptr && *assetsPathEnv != '\0')
     {
-        const char* assetsPathEnv = std::getenv("MELON_MIX_ASSETS");
-        if (assetsPathEnv != nullptr)
-        {
-            assetsPath = std::filesystem::path(assetsPathEnv);
-            _AssetsFolderPath = assetsPath;
-        }
+        return std::filesystem::u8path(assetsPathEnv);
     }
-    if (assetsPath.empty())
-    {
+
+    std::filesystem::path basePath;
 #ifdef __APPLE__
-        Class nsBundleClass = (Class)objc_getClass("NSBundle");
-        SEL mainBundleSel = sel_registerName("mainBundle");
-        SEL bundlePathSel = sel_registerName("bundlePath");
-        SEL utf8StringSel = sel_registerName("UTF8String");
+    Class nsBundleClass = (Class)objc_getClass("NSBundle");
+    SEL mainBundleSel = sel_registerName("mainBundle");
+    SEL bundlePathSel = sel_registerName("bundlePath");
+    SEL utf8StringSel = sel_registerName("UTF8String");
 
-        id bundle = ((id(*)(Class, SEL))objc_msgSend)(nsBundleClass, mainBundleSel);
-        id bundlePath = ((id(*)(id, SEL))objc_msgSend)(bundle, bundlePathSel);
-        const char* pathCString = ((const char* (*)(id, SEL))objc_msgSend)(bundlePath, utf8StringSel);
+    id bundle = ((id(*)(Class, SEL))objc_msgSend)(nsBundleClass, mainBundleSel);
+    id bundlePath = ((id(*)(id, SEL))objc_msgSend)(bundle, bundlePathSel);
+    const char* pathCString = ((const char* (*)(id, SEL))objc_msgSend)(bundlePath, utf8StringSel);
 
-        assetsPath = std::filesystem::path(pathCString) / "Contents";
+    basePath = std::filesystem::path(pathCString) / "Contents";
 #else
-        assetsPath = std::filesystem::current_path();
+    std::error_code noFolder;
+    basePath = std::filesystem::current_path(noFolder);
 #endif
 
-        if (!std::filesystem::exists(assetsPath / "assets") &&
-             std::filesystem::exists(assetsPath / "Image" / "melon" / "assets"))
-        {
-            // Fallback for Refined Launcher
-            assetsPath = assetsPath / "Image" / "melon";
-        }
-
-        assetsPath = assetsPath / "assets";
-        _AssetsFolderPath = assetsPath;
-    }
-
-    if (!std::filesystem::exists(assetsPath))
+    std::error_code error;
+    if (std::filesystem::exists(basePath / "assets", error))
     {
-        try {
-            std::filesystem::create_directory(assetsPath);
-        }
-        catch (const std::runtime_error& ignored) {
-            printf("Failed to create assets folder. Replacement assets are unavailable");
-        }
+        return basePath / "assets";
+    }
+    // Refined Launcher
+    if (std::filesystem::exists(basePath / "Image" / "melon" / "assets", error))
+    {
+        return basePath / "Image" / "melon" / "assets";
+    }
+    return std::filesystem::u8path(Platform::GetLocalFilePath("assets"));
+}
+
+std::filesystem::path Plugin::gameAssetsFolderPath()
+{
+    if (_AssetsFolderPath.empty())
+    {
+        // found once: the current folder may change (a Lua script's becomes the current one)
+        static const std::filesystem::path assetsFolder = findAssetsFolder();
+        _AssetsFolderPath = assetsFolder;
     }
 
-    return assetsPath / assetsFolderName;
+    return _AssetsFolderPath / gameFolderName();
+}
+
+static int shapeCount(const std::vector<ShapeData2D>& shapes)
+{
+    return std::min<int>(shapes.size(), SHAPES_DATA_ARRAY_SIZE);
+}
+
+static void uploadShapes(GLuint buffer, const std::vector<ShapeData2D>& shapes)
+{
+    int count = shapeCount(shapes);
+    if (count == 0) return;
+
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(ShapeData2D) * count, shapes.data());
 }
 
 const char* Plugin::gpuOpenGL_2DCompositorFS()
@@ -160,12 +174,7 @@ void Plugin::gpuOpenGL_2DCompositorFS_updateVariables(int ScreenIndex, GLuint Co
     glUniform1i(CompGpuLoc[CompShader][3], current2DShapes.size());
     glUniform1i(CompGpuLoc[CompShader][4], ScreenIndex);
 
-    current2DShapes.resize(SHAPES_DATA_ARRAY_SIZE);
-    auto shadersData = current2DShapes.data();
-    glBindBuffer(GL_UNIFORM_BUFFER, CompUboLoc[CompShader]);
-    void* unibuf = glMapBuffer(GL_UNIFORM_BUFFER, GL_WRITE_ONLY);
-    if (unibuf) memcpy(unibuf, shadersData, sizeof(ShapeData2D) * current2DShapes.size());
-    glUnmapBuffer(GL_UNIFORM_BUFFER);
+    uploadShapes(CompUboLoc[CompShader], current2DShapes);
 }
 
 const char* Plugin::gpuOpenGL_FinalPassFS()
@@ -203,14 +212,9 @@ void Plugin::gpuOpenGL_FinalPassFS_updateVariables(GLuint CompShader) {
     glUniform1f(CompGpuCompositionLoc[CompShader][0], aspectRatio);
     glUniform1f(CompGpuCompositionLoc[CompShader][1], hudScale);
     glUniform1i(CompGpuCompositionLoc[CompShader][2], brightnessMode);
-    glUniform1i(CompGpuCompositionLoc[CompShader][3], currentCompositionShapes.size());
+    glUniform1i(CompGpuCompositionLoc[CompShader][3], shapeCount(currentCompositionShapes));
 
-    currentCompositionShapes.resize(SHAPES_DATA_ARRAY_SIZE);
-    auto shadersData = currentCompositionShapes.data();
-    glBindBuffer(GL_UNIFORM_BUFFER, CompUboCompositionLoc[CompShader]);
-    void* unibuf = glMapBuffer(GL_UNIFORM_BUFFER, GL_WRITE_ONLY);
-    if (unibuf) memcpy(unibuf, shadersData, sizeof(ShapeData2D) * currentCompositionShapes.size());
-    glUnmapBuffer(GL_UNIFORM_BUFFER);
+    uploadShapes(CompUboCompositionLoc[CompShader], currentCompositionShapes);
 }
 
 bool Plugin::gpuOpenGL_applyChangesToPolygonVertex(int resolutionScale, s32 scaledPositions[10][2], melonDS::Polygon* polygon, float xCenter, float yCenter, ShapeData3D shape, int vertexIndex)
@@ -514,134 +518,171 @@ std::string trim(const std::string& str) {
     // Return the substring that excludes leading and trailing whitespace
     return str.substr(start, end - start + 1);
 }
-std::string Plugin::textureIndexFilePath() {
-    std::string filename = "index.ini";
-    std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
-    std::filesystem::path texturesFolder = _assetsFolderPath / "textures";
-    std::filesystem::path fullPath = texturesFolder / filename;
+const char* Plugin::skipUtf8Bom(const char* line) {
+    if ((unsigned char)line[0] == 0xEF &&
+        (unsigned char)line[1] == 0xBB &&
+        (unsigned char)line[2] == 0xBF)
+    {
+        return line + 3;
+    }
 
-    if (!std::filesystem::exists(fullPath)) {
+    return line;
+}
+
+// std::filesystem reports files it cannot look at (a folder without access, ...)
+// with an exception, unless it is given where to report them
+static bool fileExists(const std::filesystem::path& path) {
+    std::error_code error;
+    return std::filesystem::exists(path, error);
+}
+
+static bool parseInt(const std::string& str, int& value) {
+    char* end = nullptr;
+    long parsed = std::strtol(str.c_str(), &end, 10);
+    if (end == str.c_str() || *end != '\0' || parsed < 0 || parsed > 0x7FFFFFFF) {
+        return false;
+    }
+    value = (int)parsed;
+    return true;
+}
+
+// Paths handed to Platform and to stb_image are UTF-8, on Windows too (string()
+// would give them in the ANSI code page): u8string().
+std::string Plugin::textureIndexFilePath() {
+    std::filesystem::path fullPath = gameAssetsFolderPath() / "textures" / "index.ini";
+    if (!fileExists(fullPath)) {
         return "";
     }
 
-    return fullPath.string();
+    return fullPath.u8string();
 }
 std::map<std::string, TextureEntry>& Plugin::getTexturesIndex() {
-    if (!texturesIndex.empty()) {
+    if (texturesIndexLoaded) {
         return texturesIndex;
     }
+    texturesIndexLoaded = true;
+    texturesIndex.clear();
 
-    std::map<std::string, TextureEntry> _texturesIndex;
     std::string indexFilePath = textureIndexFilePath();
     if (indexFilePath.empty()) {
         return texturesIndex;
     }
 
-    std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
-    std::filesystem::path texturesFolder = _assetsFolderPath / "textures";
-    Platform::FileHandle* f = Platform::OpenLocalFile(indexFilePath.c_str(), Platform::FileMode::ReadText);
-    if (f) {
-        char linebuf[1024];
-        char entryname[32];
-        char entryval[1024];
-        while (!Platform::IsEndOfFile(f))
+    std::filesystem::path texturesFolder = gameAssetsFolderPath() / "textures";
+    Platform::FileHandle* f = Platform::OpenLocalFile(indexFilePath, Platform::FileMode::ReadText);
+    if (!f) {
+        // textureIndexFilePath() only hands back a path it has just found
+        errorLog("Texture index %s exists but could not be opened", indexFilePath.c_str());
+        return texturesIndex;
+    }
+
+    char linebuf[1024];
+    char entryname[128];
+    char entryval[1024];
+    bool firstLine = true;
+    while (!Platform::IsEndOfFile(f))
+    {
+        if (!Platform::FileReadLine(linebuf, 1024, f))
+            break;
+
+        const char* line = linebuf;
+        if (firstLine)
         {
-            if (!Platform::FileReadLine(linebuf, 1024, f))
-                break;
+            firstLine = false;
+            line = skipUtf8Bom(line);
+        }
 
-            int ret = sscanf(linebuf, "%31[A-Za-z_0-9\\-.]=%[^\t\r\n]", entryname, entryval);
-            entryname[31] = '\0';
-            if (ret < 2) continue;
+        // '-' must stay last in the scanset. Anywhere else the CRT reads it as a range
+        // delimiter: glibc ignores a reversed range, but the UCRT swaps it, which can
+        // match '=' and make every line fail to parse.
+        int ret = sscanf(line, " %127[A-Za-z0-9_.-]=%1023[^\t\r\n]", entryname, entryval);
+        if (ret < 2) continue;
 
-            std::string entrynameStr = trim(std::string(entryname));
-            std::string entryvalStr = trim(std::string(entryval));
-            if (!entrynameStr.empty() && entrynameStr.compare(0, 1, ";") != 0 && entrynameStr.compare(0, 1, "[") != 0) {
-                std::string uniqueId = (entrynameStr.find('.') == std::string::npos) ? entrynameStr : entrynameStr.substr(0, entrynameStr.find('.'));
-                if (!_texturesIndex.count(uniqueId)) {
-                    _texturesIndex[uniqueId] = TextureEntry();
-                }
-                auto& texture = _texturesIndex[uniqueId];
+        std::string entrynameStr = trim(std::string(entryname));
+        std::string entryvalStr = trim(std::string(entryval));
+        if (entrynameStr.empty()) continue;
 
-                if (entrynameStr == uniqueId) {
-                    texture.setPath(entryvalStr);
+        size_t dot = entrynameStr.find('.');
+        std::string uniqueId = entrynameStr.substr(0, dot);
+        std::string property = dot == std::string::npos ? "" : entrynameStr.substr(dot + 1);
+        TextureEntry& texture = texturesIndex[uniqueId];
 
-                    std::filesystem::path fullPath = texturesFolder / entryvalStr;
-                    if (!std::filesystem::exists(fullPath)) {
-                        errorLog("Texture %s was supposed to be replaced by %s, but it doesn't exist", uniqueId.c_str(), fullPath.string().c_str());
-                    }
-                    else {
-                        texture.setFullPath(fullPath.string());
-                    }
-                }
-                if (entrynameStr == (uniqueId + ".type")) {
-                    texture.setType(entryvalStr);
-                }
+        auto filePath = [&]() -> std::string {
+            std::filesystem::path fullPath = texturesFolder / std::filesystem::u8path(entryvalStr);
+            if (!fileExists(fullPath)) {
+                errorLog("Texture %s was supposed to be replaced by %s, but it doesn't exist", uniqueId.c_str(), fullPath.u8string().c_str());
+                return "";
+            }
+            return fullPath.u8string();
+        };
 
-                auto frameEntryPrefix = uniqueId + ".frames.";
-                if (entrynameStr.size() >= frameEntryPrefix.size() && entrynameStr.compare(0, frameEntryPrefix.size(), frameEntryPrefix) == 0)
-                {
-                    size_t firstDot = entrynameStr.find('.');
-                    size_t secondDot = entrynameStr.find('.', firstDot + 1);
-                    size_t thirdDot = entrynameStr.find('.', secondDot + 1);
-                    if (firstDot != std::string::npos && secondDot != std::string::npos && thirdDot != std::string::npos) {
-                        int frameIndexStr = std::stoi(entrynameStr.substr(secondDot + 1, thirdDot - secondDot - 1));
-
-                        auto frameEntryTimeSuffix = uniqueId + ".time";
-                        if (entrynameStr.size() >= frameEntryTimeSuffix.size() && entrynameStr.compare(entrynameStr.size() - frameEntryTimeSuffix.size(), frameEntryTimeSuffix.size(), frameEntryTimeSuffix)) {
-                            texture.setFrameTime(frameIndexStr, std::stoi(entryvalStr));
-                        }
-                    }
-                    else {
-                        int frameIndexStr = std::stoi(entrynameStr.substr(entrynameStr.rfind('.') + 1));
-                        texture.setFramePath(frameIndexStr, entryvalStr);
-
-                        std::filesystem::path fullPath = texturesFolder / entryvalStr;
-                        if (!std::filesystem::exists(fullPath)) {
-                            errorLog("Texture %s was supposed to be replaced by %s, but it doesn't exist", uniqueId.c_str(), fullPath.string().c_str());
-                        }
-                        else {
-                            texture.setFrameFullPath(frameIndexStr, fullPath.string());
-                        }
-                    }
-                }
+        if (property.empty()) { // <id>=<file>
+            texture.setPath(entryvalStr);
+            texture.setFullPath(filePath());
+        }
+        else if (property == "type") { // <id>.type=static|animation
+            texture.setType(entryvalStr);
+        }
+        else if (property.compare(0, 7, "frames.") == 0) { // <id>.frames.<n>=<file>, <id>.frames.<n>.time=<ms>
+            std::string frame = property.substr(7);
+            size_t timeDot = frame.find('.');
+            int index, time;
+            if (!parseInt(frame.substr(0, timeDot), index) || !TextureEntry::validScene(index)) {
+                errorLog("Texture index %s: invalid entry %s", indexFilePath.c_str(), entrynameStr.c_str());
+            }
+            else if (timeDot == std::string::npos) {
+                texture.setFramePath(index, entryvalStr);
+                texture.setFrameFullPath(index, filePath());
+            }
+            else if (frame.substr(timeDot) == ".time" && parseInt(entryvalStr, time)) {
+                texture.setFrameTime(index, time);
             }
         }
     }
 
-    texturesIndex = _texturesIndex;
+    Platform::CloseFile(f);
+
+    if (texturesIndex.empty()) {
+        errorLog("Texture index %s was read, but none of its lines could be parsed", indexFilePath.c_str());
+    }
+
     return texturesIndex;
 }
-TextureEntry& Plugin::textureById(std::string texture) {
-    std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
-    std::filesystem::path texturesFolder = _assetsFolderPath / "textures";
-    if (std::filesystem::exists(_assetsFolderPath.parent_path()) && !std::filesystem::exists(_assetsFolderPath)) {
-        std::filesystem::create_directory(_assetsFolderPath);
+const TextureEntry* Plugin::textureById(const std::string& texture) {
+    std::map<std::string, TextureEntry>& index = getTexturesIndex();
+    auto it = index.find(texture);
+    if (it != index.end()) {
+        return &it->second;
     }
 
-    std::map<std::string, TextureEntry>& texturesIndex = getTexturesIndex();
-    if (texturesIndex.count(texture)) {
-        return texturesIndex[texture];
+    std::filesystem::path fullPath = gameAssetsFolderPath() / "textures" / (texture + ".png");
+    if (!fileExists(fullPath)) {
+        return nullptr;
     }
 
-    texturesIndex[texture] = TextureEntry();
-    texturesIndex[texture].setPath(texture + ".png");
-
-    std::filesystem::path fullPath = texturesFolder / (texture + ".png");
-    if (std::filesystem::exists(fullPath)) {
-        texturesIndex[texture].getLastScene().fullPath = fullPath.string();
+    TextureEntry& entry = index[texture];
+    entry.setPath(texture + ".png");
+    entry.setFullPath(fullPath.u8string());
+    return &entry;
+}
+bool Plugin::replacesOrExportsTextures() {
+    if (ExportTextures) {
+        return true;
     }
-    return texturesIndex[texture];
+    if (hasTexturesFolder == -1) {
+        hasTexturesFolder = fileExists(gameAssetsFolderPath() / "textures") ? 1 : 0;
+    }
+    return hasTexturesFolder == 1;
 }
 std::string Plugin::tmpTextureFilePath(std::string texture) {
-    std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
-    std::filesystem::path tmpFolderPath = _assetsFolderPath / "textures_tmp";
+    std::filesystem::path tmpFolderPath = gameAssetsFolderPath() / "textures_tmp";
 
-    if (shouldExportTextures() && std::filesystem::exists(tmpFolderPath.parent_path()) && !std::filesystem::exists(tmpFolderPath)) {
-        std::filesystem::create_directory(tmpFolderPath);
+    std::error_code error;
+    if (shouldExportTextures()) {
+        std::filesystem::create_directories(tmpFolderPath, error);
     }
 
-    std::filesystem::path fullPathTmp = tmpFolderPath / (texture + ".png");
-    return fullPathTmp.string();
+    return (tmpFolderPath / (texture + ".png")).u8string();
 }
 
 bool Plugin::ShouldTerminateIngameCutscene() {return _ShouldTerminateIngameCutscene;}
@@ -868,7 +909,7 @@ std::vector<std::string> Plugin::audioPackNames() {
         return {};
     }
 
-    return Platform::ContentsOfFolder(fullPath.string(), true, false);
+    return Platform::ContentsOfFolder(fullPath.u8string(), true, false);
 }
 
 std::string Plugin::getReplacementBackgroundMusicFilePath(u16 id) {
@@ -879,12 +920,12 @@ std::string Plugin::getReplacementBackgroundMusicFilePath(u16 id) {
         if (SelectedAudioPack != "") {
             std::filesystem::path fullPath0 = _assetsFolderPath / "audio" / SelectedAudioPack / filename;
             if (std::filesystem::exists(fullPath0)) {
-                return fullPath0.string();
+                return fullPath0.u8string();
             }
         }
         std::filesystem::path fullPath = _assetsFolderPath / "audio" / filename;
         if (std::filesystem::exists(fullPath)) {
-            return fullPath.string();
+            return fullPath.u8string();
         }
         return "";
     };
@@ -916,7 +957,7 @@ void Plugin::loadBgmRedirections() {
             iniFilePath = fullPath0;
         }
     }
-    Platform::FileHandle* file = Platform::OpenLocalFile(iniFilePath.string().c_str(), Platform::FileMode::ReadText);
+    Platform::FileHandle* file = Platform::OpenLocalFile(iniFilePath.u8string(), Platform::FileMode::ReadText);
     if (file) {
         _BgmRedirectors.clear();
 
@@ -944,10 +985,17 @@ void Plugin::loadBgmRedirections() {
             return std::string(start, end - start + 1);
         };
 
+        bool firstLine = true;
         while (!Platform::IsEndOfFile(file))
         {
             if (!Platform::FileReadLine(linebuf, 1024, file))
                 break;
+
+            if (firstLine) {
+                firstLine = false;
+                const char* line = skipUtf8Bom(linebuf);
+                memmove(linebuf, line, strlen(line) + 1);
+            }
 
             size_t len = strlen(linebuf);
             if (len > 0 && (linebuf[len-1] == '\n' || linebuf[len-1] == '\r')) {
@@ -969,7 +1017,7 @@ void Plugin::loadBgmRedirections() {
             }
         }
 
-        CloseFile(file);
+        Platform::CloseFile(file);
     }
 }
 
@@ -1276,6 +1324,7 @@ void Plugin::_superLoadConfigs(
     FastForwardLoadingScreens = getBoolConfig(root + ".FastForwardLoadingScreens");
     DaysDisableHisMemories = getBoolConfig(root + ".DaysDisableHisMemories");
     ExportTextures = getBoolConfig(root + ".ExportTextures");
+    hasTexturesFolder = -1;
     FullscreenOnStartup = getBoolConfig(root + ".FullscreenOnStartup");
     UIScale = getIntConfig(root + ".HUDScale");
     UIScale = (UIScale == 0) ? 4 : UIScale;
@@ -1323,11 +1372,13 @@ void Plugin::errorLog(const char* format, ...) {
     printf("%s\n", log);
 
     if constexpr (ERROR_LOG_FILE_ENABLED) {
-        std::string fileName = std::string("error.log");
+        std::string fileName = Platform::GetLocalFilePath("plugin-error.log");
         Platform::FileHandle* logf = Platform::OpenFile(fileName, Platform::FileMode::Append);
-        Platform::FileWrite(log, strlen(log), 1, logf);
-        Platform::FileWrite("\n", 1, 1, logf);
-        Platform::CloseFile(logf);
+        if (logf) {
+            Platform::FileWrite(log, strlen(log), 1, logf);
+            Platform::FileWrite("\n", 1, 1, logf);
+            Platform::CloseFile(logf);
+        }
     }
 }
 
@@ -1335,6 +1386,11 @@ void Plugin::ramSearch(melonDS::NDS* nds, u32 HotkeyPress) {
 #if !RAM_SEARCH_ENABLED
     return;
 #endif
+
+    if (LastMainRAM.empty()) {
+        LastMainRAM.resize(0xFFFFFF);
+        MainRAMState.resize(0xFFFFFF);
+    }
 
     int byteSize = RAM_SEARCH_SIZE/8;
     u32 limitMin = RAM_SEARCH_LIMIT_MIN;

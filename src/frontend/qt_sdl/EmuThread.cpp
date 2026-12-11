@@ -16,8 +16,6 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-#include "plugins/PluginManager.h"
-
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
@@ -79,7 +77,8 @@ EmuThread::~EmuThread() = default;
 
 void EmuThread::attachWindow(MainWindow* window)
 {
-    mainWindow = window;
+    if (window->getWindowID() == 0)
+        mainWindow = window;
 
     connect(this, SIGNAL(windowTitleChange(QString)), window, SLOT(onTitleUpdate(QString)));
     connect(this, SIGNAL(windowEmuStart()), window, SLOT(onEmuStart()));
@@ -217,68 +216,7 @@ void EmuThread::run()
             continue;
         }
 
-        auto nds = emuInstance->getNDS();
-        auto rom = nds != nullptr ? nds->NDSCartSlot.GetCart() : nullptr;
-        if (rom != nullptr) {
-            u32 gamecode = rom->GetHeader().GameCodeAsU32();
-            bool shouldLoadPlugin = emuInstance->plugin == nullptr || emuInstance->plugin->getGameCode() != gamecode;
-            if (shouldLoadPlugin)
-            {
-                emuInstance->plugin = Plugins::PluginManager::load(gamecode);
-                emuInstance->plugin->setNds(emuInstance->getNDS());
-                emuInstance->plugin->onLoadROM();
-            }
-            bool shouldStartPlugin = emuInstance->plugin->shouldStartPlugin;
-            if (shouldStartPlugin)
-            {
-                lastVideoRenderer = -1;
-                videoSettingsDirty = true;
-
-                emit windowStopAllBgm();
-                emuInstance->plugin->shouldStartPlugin = false;
-                emuInstance->plugin->shouldInvalidateConfigs = true;
-                emuInstance->plugin->muteBGMs = emuInstance->instanceID > 0;
-            }
-            if (emuInstance->plugin->shouldInvalidateConfigs)
-            {
-                emuInstance->plugin->shouldInvalidateConfigs = false;
-                emuInstance->plugin->loadConfigs([cfg = globalCfg](const std::string& path){
-                    Config::Table& ref = const_cast <Config::Table&>(cfg);
-                    return ref.GetBool(path);
-                },
-                [cfg = globalCfg](const std::string& path){
-                    Config::Table& ref = const_cast <Config::Table&>(cfg);
-                    return ref.GetInt(path);
-                },
-                [cfg = globalCfg](const std::string& path){
-                    Config::Table& ref = const_cast <Config::Table&>(cfg);
-                    return ref.GetString(path);
-                });
-            }
-            if (shouldStartPlugin)
-            {
-                if (emuInstance->plugin->shouldStartInFullscreen()) {
-                    emit windowFullscreenToggle();
-                }
-                emuInstance->inputLoadConfig();
-
-                printf("Loading plugin %s for game code %u\n", typeid(*emuInstance->plugin).name(), gamecode);
-            }
-
-            emuInstance->plugin->applyTouchKeyMaskToTouchControls(&emuInstance->touchX,
-                &emuInstance->touchY, &emuInstance->isTouching, emuInstance->touchInputMask);
-            emuInstance->plugin->applyHotkeyToInputMaskOrTouchControls(&emuInstance->inputMask, &emuInstance->touchX,
-                &emuInstance->touchY, &emuInstance->isTouching, &emuInstance->hotkeyMask, &emuInstance->hotkeyPress);
-            emuInstance->plugin->applyAddonKeysToInputMaskOrTouchControls(&emuInstance->inputMask, &emuInstance->touchX,
-                &emuInstance->touchY, &emuInstance->isTouching, &emuInstance->pluginMask, &emuInstance->pluginPress);
-            
-            if (!emuInstance->isRumbling && emuInstance->plugin->shouldRumble()) {
-                emuInstance->inputRumbleStart(1000); // duration in ms
-            }
-            if (emuInstance->isRumbling && !emuInstance->plugin->shouldRumble()) {
-                emuInstance->inputRumbleStop();
-            }
-        }
+        updatePlugin();
 
         if (emuInstance->hotkeyPressed(HK_FrameLimitToggle)) emit windowLimitFPSChange();
 
@@ -374,6 +312,7 @@ void EmuThread::run()
                 emuInstance->renderLock.unlock();
             }
 
+            // process input and hotkeys
             emuInstance->nds->SetKeyMask(emuInstance->inputMask);
 
             if (emuInstance->isTouching)
@@ -388,8 +327,14 @@ void EmuThread::run()
                 emuInstance->osdAddMessage(0, lid ? "Lid closed" : "Lid opened");
             }
 
-            refreshPluginGameScene();
-            bool shouldRenderFrame = emuInstance->plugin->shouldRenderFrame();
+            // the game's plugin, if it has one
+            Plugins::Plugin* plugin = emuInstance->plugin->isStock() ? nullptr : emuInstance->plugin;
+            bool shouldRenderFrame = true;
+            if (plugin)
+            {
+                refreshPluginGameScene();
+                shouldRenderFrame = plugin->shouldRenderFrame();
+            }
 
             // auto screen layout
             {
@@ -436,7 +381,7 @@ void EmuThread::run()
                 nlines = emuInstance->nds->RunFrame();
             }
 
-            refreshPluginState();
+            if (plugin) refreshPluginState();
 
             if (emuInstance->ndsSave)
                 emuInstance->ndsSave->CheckFlush();
@@ -449,7 +394,7 @@ void EmuThread::run()
 
             if (shouldRenderFrame)
             {
-                emuInstance->plugin->buildShapes();
+                if (plugin) plugin->buildShapes();
                 emuInstance->drawScreen();
             }
 
@@ -572,14 +517,13 @@ void EmuThread::run()
 
             emuInstance->drawScreen();
 
-            if (emuInstance->plugin != nullptr) {
+            if (!emuInstance->plugin->isStock())
                 refreshPluginState();
-            }
         }
 
         handleMessages();
 
-        //Lua Script Stuff (-for now happens at the end of each frame regardless of emuStatus)
+        // Lua scripts (for now happens at the end of each frame regardless of emuStatus)
         emit signalLuaUpdate();
     }
 
@@ -853,6 +797,79 @@ void EmuThread::handleMessages()
     }
 }
 
+void EmuThread::updatePlugin()
+{
+    auto nds = emuInstance->nds;
+    auto cart = nds ? nds->NDSCartSlot.GetCart() : nullptr;
+    u32 gamecode = cart ? cart->GetHeader().GameCodeAsU32() : 0;
+
+    if (emuInstance->pluginReloadRequested || emuInstance->plugin->getGameCode() != gamecode)
+    {
+        emuInstance->loadPlugin(gamecode);
+        if (cart) emuInstance->plugin->onLoadROM();
+    }
+
+    Plugins::Plugin* plugin = emuInstance->plugin;
+    plugin->setNds(nds);
+
+    if (plugin->shouldStartPlugin)
+    {
+        plugin->shouldStartPlugin = false;
+        Log(LogLevel::Info, "Plugin for the game code %u: %s\n", gamecode, typeid(*plugin).name());
+
+        emit windowStopAllBgm();
+        emuInstance->inputLoadConfig();
+
+        if (!plugin->isStock() && plugin->shouldStartInFullscreen())
+            emit windowFullscreenToggle();
+    }
+    if (plugin->shouldInvalidateConfigs)
+        emuInstance->loadPluginConfigs();
+
+    if (nds && pluginForRenderer() != rendererPlugin)
+    {
+        // the renderer asks for the plugin's shaders when it starts
+        lastVideoRenderer = -1;
+        videoSettingsDirty = true;
+    }
+
+    plugin->applyTouchKeyMaskToTouchControls(&emuInstance->touchX, &emuInstance->touchY,
+        &emuInstance->isTouching, emuInstance->touchInputMask);
+
+    if (!plugin->isStock())
+    {
+        plugin->applyHotkeyToInputMaskOrTouchControls(&emuInstance->inputMask, &emuInstance->touchX,
+            &emuInstance->touchY, &emuInstance->isTouching, &emuInstance->hotkeyMask, &emuInstance->hotkeyPress);
+        plugin->applyAddonKeysToInputMaskOrTouchControls(&emuInstance->inputMask, &emuInstance->touchX,
+            &emuInstance->touchY, &emuInstance->isTouching, &emuInstance->pluginMask, &emuInstance->pluginPress);
+
+        if (!emuInstance->isRumbling && plugin->shouldRumble())
+        {
+            emuInstance->inputRumbleStart(1000); // duration in ms
+            emuInstance->isPluginRumbling = true;
+        }
+    }
+    if (emuInstance->isPluginRumbling && !plugin->shouldRumble())
+    {
+        emuInstance->inputRumbleStop();
+        emuInstance->isPluginRumbling = false;
+    }
+}
+
+Plugins::Plugin* EmuThread::pluginForRenderer()
+{
+    return emuInstance->plugin->needsRenderer() ? emuInstance->plugin : nullptr;
+}
+
+// A replacement cutscene is paused instead of the game, which is already: in
+// that case, nothing else has to be done.
+bool EmuThread::pluginTogglePause()
+{
+    Plugins::Plugin* plugin = emuInstance->plugin;
+    if (netActive || plugin->isStock() || !plugin->isReady()) return false;
+    return plugin->togglePause();
+}
+
 bool EmuThread::pluginShouldFastForward()
 {
     return emuInstance->plugin->ShouldTerminateIngameCutscene() && emuInstance->plugin->RunningReplacementCutscene();
@@ -1045,9 +1062,7 @@ void EmuThread::emuRun()
 
 void EmuThread::emuPause(bool broadcast)
 {
-    if (emuInstance->plugin != nullptr && emuInstance->plugin->isReady() && emuInstance->plugin->togglePause()) {
-        return;
-    }
+    if (pluginTogglePause()) return;
 
     sendMessage(msg_EmuPause);
     waitMessage();
@@ -1058,9 +1073,7 @@ void EmuThread::emuPause(bool broadcast)
 
 void EmuThread::emuUnpause(bool broadcast)
 {
-    if (emuInstance->plugin != nullptr && emuInstance->plugin->isReady() && emuInstance->plugin->togglePause()) {
-        return;
-    }
+    if (pluginTogglePause()) return;
 
     sendMessage(msg_EmuUnpause);
     waitMessage();
@@ -1208,6 +1221,9 @@ void EmuThread::updateRenderer()
 {
     auto nds = emuInstance->nds;
 
+    Plugins::Plugin* plugin = pluginForRenderer();
+    rendererPlugin = plugin;
+
     if (videoRenderer != lastVideoRenderer)
     {
         switch (videoRenderer)
@@ -1216,10 +1232,10 @@ void EmuThread::updateRenderer()
                 nds->SetRenderer(std::make_unique<SoftRenderer>(*nds));
                 break;
             case renderer3D_OpenGL:
-                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, emuInstance->plugin, false));
+                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, plugin, false));
                 break;
             case renderer3D_OpenGLCompute:
-                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, emuInstance->plugin, true));
+                nds->SetRenderer(std::make_unique<GLRenderer>(*nds, plugin, true));
                 break;
             default: __builtin_unreachable();
         }
@@ -1348,6 +1364,20 @@ void EmuThread::netplayBegin(std::shared_ptr<NetplayStartRequest> req)
         emit windowEmuPause(true);
     }
     emuInstance->audioDisable();
+
+    // Nor does the game's plugin run: it would change the game on this side only
+    // (see EmuThread::run()). What it plays stops, until the game does it again.
+    if (!emuInstance->plugin->isStock())
+    {
+        emit windowStopAllBgm();
+        if (emuInstance->plugin->RunningReplacementCutscene())
+            emit windowStopVideo();
+    }
+    if (emuInstance->isPluginRumbling)
+    {
+        emuInstance->inputRumbleStop();
+        emuInstance->isPluginRumbling = false;
+    }
 
     netRequest = req;
     netSession = std::make_unique<OnlineSession>(req->Link, req->Host, std::move(local));
@@ -1490,6 +1520,12 @@ void EmuThread::netplayFinish()
         netRequest->Link->Close();
     netRequest.reset();
     netActive = false;
+
+    if (emuInstance->nds)
+    {
+        emuInstance->plugin->setNds(emuInstance->nds);
+        emuInstance->plugin->onLoadState();
+    }
 
     if (!save.empty() && emuInstance->nds && emuInstance->cartInserted())
     {

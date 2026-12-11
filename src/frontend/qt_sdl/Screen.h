@@ -131,6 +131,7 @@ protected:
     virtual void setupScreenLayout();
 
     void refreshAspectRatioAndScale();
+    bool pluginTouchCoords(int& x, int& y, bool& touching);
 
     void resizeEvent(QResizeEvent* event) override;
 

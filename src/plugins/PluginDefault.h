@@ -17,6 +17,13 @@ public:
         hudToggle();
     };
 
+    bool isStock() const override { return true; }
+
+    std::string saveFilePath() override { return ""; }
+
+    const char* gpuOpenGL_2DCompositorFS() override { return nullptr; }
+    const char* gpuOpenGL_FinalPassFS() override { return nullptr; }
+
     static bool isCart(u32 gameCode) {return true;};
 
     const char* getGameSceneName() {

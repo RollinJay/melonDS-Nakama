@@ -17,15 +17,16 @@ namespace Plugins
 {
 
 struct IFactory { 
-    virtual bool isCart(int gameCode) = 0;
-    virtual Plugin* create(int gameCode) = 0;
+    virtual ~IFactory() = default;
+    virtual bool isCart(u32 gameCode) = 0;
+    virtual Plugin* create(u32 gameCode) = 0;
 };
 
 template< typename Type > struct Factory : public IFactory {
-   virtual bool isCart(int gameCode) {
+   bool isCart(u32 gameCode) override {
       return Type::isCart(gameCode);
    }
-   virtual Type* create(int gameCode) {
+   Type* create(u32 gameCode) override {
       return new Type(gameCode);
    }
 };
@@ -36,10 +37,14 @@ IFactory* factories[] = {LOAD_PLUGINS};
 
 Plugin* PluginManager::load(u32 gameCode) {
     Plugin* plugin = nullptr;
-    for (IFactory* factory : factories) {
-        if (factory->isCart(gameCode)) {
-            plugin = factory->create(gameCode);
-            break;
+    // 0: no game, or a homebrew without a game code (and the value plugins give
+    // to the regions they do not support)
+    if (gameCode != 0) {
+        for (IFactory* factory : factories) {
+            if (factory->isCart(gameCode)) {
+                plugin = factory->create(gameCode);
+                break;
+            }
         }
     }
     if (plugin == nullptr) {

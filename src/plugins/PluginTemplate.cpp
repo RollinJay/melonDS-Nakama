@@ -60,16 +60,16 @@ std::vector<ShapeData2D> PluginTemplate::renderer_topScreen_2DShapes() {
 std::vector<ShapeData3D> PluginTemplate::renderer_topScreen_3DShapes() {
     float aspectRatio = AspectRatio / (4.f / 3.f);
     std::vector<ShapeData3D> shapes;
+    float hudScale = (((float)UIScale) - 4) / 2 + 4;
+
     shapes.push_back(ShapeBuilder3D::square()
-                    .fromBottomScreen()
-                    .fromPosition(0,0)
-                    .withSize(256,192)
-                    .placeAtCorner(corner_TopRight)
-                    .sourceScale(0.5)
-                    .fadeBorderSize(2.5,2.5,0,0)
-                    .opacity(0.66)
-                    .hudScale(hudScale)
-                    .build(1));
+            .fromPosition(0,0)
+            .withSize(256,192)
+            .placeAtCorner(corner_TopRight)
+            .sourceScale(0.5)
+            .hudScale(hudScale)
+            .build(aspectRatio));
+
     return shapes;
 }
 

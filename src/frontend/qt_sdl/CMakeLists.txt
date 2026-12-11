@@ -22,8 +22,6 @@ set(SOURCES_QT_SDL
     InputConfig/MapButton.h
     InputConfig/resources/ds.qrc
     MainWindow/MainWindowSettings.cpp
-    MainWindow/MapButton.h
-    MainWindow/resources/ds.qrc
     MainWindow/AudioSource.cpp
     MainWindow/AudioSourceWav.cpp
     MainWindow/AudioSourceFlac.cpp

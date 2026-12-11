@@ -67,7 +67,8 @@ PluginSettingsDialog::PluginSettingsDialog(QWidget* parent) : QDialog(parent), u
     emuInstance = ((MainWindow*)parent)->getEmuInstance();
 
     auto plugin = emuInstance->plugin;
-    isPluginLoaded = plugin != nullptr;
+    // (changes nothing for a game without a plugin)
+    isPluginLoaded = !plugin->isStock();
 
     if (isPluginLoaded)
     {

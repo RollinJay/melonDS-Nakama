@@ -29,7 +29,6 @@
 #include "Platform.h"
 
 #include "MainWindowSettings.h"
-#include "ui_MainWindowSettings.h"
 
 #include "EmuInstance.h"
 #include "AudioSource.h"
@@ -40,30 +39,24 @@ using namespace melonDS;
 MainWindowSettings::MainWindowSettings(EmuInstance* inst, QWidget* parent) :
     QMainWindow(parent),
     emuInstance(inst),
-    localCfg(inst->getLocalConfig()),
-    ui(new Ui::MainWindowSettings),
-    mediaDevices(new QMediaDevices()),
-    playerWidget(new QVideoWidget(this)),
-    playerAudioOutput(new QAudioOutput(this)),
-    player(new QMediaPlayer(this))
+    localCfg(inst->getLocalConfig())
 {
-    ui->setupUi(this);
-
-    settingsWidget = findChild<QWidget*>("settingsWidget");
-    settingWidgetOptions = findChild<QStackedWidget*>("settingWidgetOptions");
-    showingSettings = false;
-
-    connect(mediaDevices.get(), &QMediaDevices::audioOutputsChanged, this, &MainWindowSettings::onAudioOutputsChanged);
+    // the game's screen, or the video of a replacement cutscene
+    setCentralWidget(new QStackedWidget(this));
 }
 
 MainWindowSettings::~MainWindowSettings()
 {
-    disconnect(mediaDevices.get(), &QMediaDevices::audioOutputsChanged, this, &MainWindowSettings::onAudioOutputsChanged);
+    if (player) player->disconnect();
+    if (mediaDevices) mediaDevices->disconnect();
 }
 
-void MainWindowSettings::initWidgets()
+void MainWindowSettings::createMediaDevices()
 {
-    createVideoPlayer();
+    if (mediaDevices) return;
+
+    mediaDevices.reset(new QMediaDevices());
+    connect(mediaDevices.get(), &QMediaDevices::audioOutputsChanged, this, &MainWindowSettings::onAudioOutputsChanged);
 }
 
 void MainWindowSettings::asyncStartBgmMusic(quint16 bgmId, quint8 volume, bool bResumePos, quint32 delayAtStart, QString bgmMusicFilePath)
@@ -76,7 +69,7 @@ void MainWindowSettings::asyncStartBgmMusic(quint16 bgmId, quint8 volume, bool b
         QTimer* timer = new QTimer(this);
 
         // The delay is expressed as offset from the beginning of the currently playing movie
-        qint32 delayFromMovieStart = qMax(0, delayAtStart - player->position());
+        qint32 delayFromMovieStart = qMax(0, (qint64)delayAtStart - (player ? player->position() : 0));
         timer->setInterval(delayFromMovieStart);
         timer->setSingleShot(true);
 
@@ -97,8 +90,14 @@ void MainWindowSettings::startBgmMusic(quint16 bgmId, quint8 volume, bool bResum
     if (bgmMusicFilePath.isEmpty())
         return;
 
+    createMediaDevices();
+
     melonMix::AudioPlayer* bgmPlayer = new melonMix::AudioPlayer(this, bgmId);
-    bgmPlayer->loadFile(bgmMusicFilePath);
+    if (!bgmPlayer->loadFile(bgmMusicFilePath)) {
+        Log(LogLevel::Error, "Could not load the music file %s\n", bgmMusicFilePath.toStdString().c_str());
+        delete bgmPlayer;
+        return;
+    }
 
     quint64 startPosition = 0;
     if (bResumePos && bgmId == bgmToResumeId) {
@@ -212,7 +211,8 @@ void MainWindowSettings::asyncStopAllBgm()
 
 void MainWindowSettings::stopAllBgm()
 {
-    printf("Stop all bgm\n");
+    if (delayedBgmStart)
+        delayedBgmStart.reset();
 
     for(auto* player : bgmPlayers) {
         player->stop(0);
@@ -226,13 +226,7 @@ void MainWindowSettings::onAudioOutputsChanged() {
             bgmPlayer->restartAudioSink(output);
         }
 
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-        if (player->state() != QMediaPlayer::State::StoppedState) {
-#elif QT_VERSION < QT_VERSION_CHECK(6, 5, 0)
-        if (player->playbackState() != QMediaPlayer::PlaybackState::StoppedState) {
-#else
-        if (player->isPlaying()) {
-#endif
+        if (player && player->playbackState() != QMediaPlayer::StoppedState) {
             player->setAudioOutput(nullptr);
             playerAudioOutput.reset(new QAudioOutput(output, this));
             player->setAudioOutput(playerAudioOutput.get());
@@ -257,36 +251,33 @@ void MainWindowSettings::onBgmFadeOutCompleted(melonMix::AudioPlayer* playerStop
 
 void MainWindowSettings::createVideoPlayer()
 {
+    if (player) return;
+
+    createMediaDevices();
+    playerWidget = new QVideoWidget(this);
+    playerAudioOutput.reset(new QAudioOutput(this));
+    player = new QMediaPlayer(this);
+
     playerWidget->setCursor(Qt::BlankCursor);
 
     QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
-    centralWidget->addWidget(playerWidget.get());
+    centralWidget->addWidget(playerWidget);
 
-    connect(player.get(), &QMediaPlayer::mediaStatusChanged, [=](QMediaPlayer::MediaStatus status) {
-        printf("======= MediaStatus: %d\n", status);
-
+    connect(player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
         if (status == QMediaPlayer::BufferingMedia || status == QMediaPlayer::BufferedMedia) {
             emuInstance->plugin->onReplacementCutsceneStarted();
         }
         if (status == QMediaPlayer::EndOfMedia) {
             asyncStopVideo();
         }
-        if (status == QMediaPlayer::InvalidMedia) {
-            emuInstance->plugin->errorLog("======= Error: %s", player->errorString().toStdString().c_str());
-        }
+    });
+    connect(player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error error, const QString &errorString) {
+        emuInstance->plugin->errorLog("Error playing the video: %s", errorString.toStdString().c_str());
+        // the game waits for the video to end
+        asyncStopVideo();
     });
 
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    connect(player, QOverload<QMediaPlayer::Error>::of(&QMediaPlayer::error), [=](QMediaPlayer::Error error) {
-        emuInstance->plugin->errorLog("======= Error: %s", player->errorString().toStdString().c_str());
-    });
-#else
-    connect(player.get(), &QMediaPlayer::errorOccurred, [=](QMediaPlayer::Error error, const QString &errorString) {
-        emuInstance->plugin->errorLog("======= Error: %s", player->errorString().toStdString().c_str());
-    });
-#endif
-
-    player->setVideoOutput(playerWidget.get());
+    player->setVideoOutput(playerWidget);
     player->setAudioOutput(playerAudioOutput.get());
 }
 
@@ -297,14 +288,11 @@ void MainWindowSettings::asyncStartVideo(QString videoFilePath)
 
 void MainWindowSettings::startVideo(QString videoFilePath)
 {
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    player->setMedia(QUrl::fromLocalFile(videoFilePath));
-#else
+    createVideoPlayer();
     player->setSource(QUrl::fromLocalFile(videoFilePath));
-#endif
 
     QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
-    centralWidget->setCurrentWidget(playerWidget.get());
+    centralWidget->setCurrentWidget(playerWidget);
 
     int volume = localCfg.GetInt("Audio.Volume");
     playerAudioOutput->setVolume(volume / 256.0);
@@ -319,11 +307,9 @@ void MainWindowSettings::asyncStopVideo()
 
 void MainWindowSettings::stopVideo()
 {
-    bool isCutscenePlaying = player->playbackState() == QMediaPlayer::PlaybackState::PlayingState;
-    if (isCutscenePlaying) {
-        player->stop();
-    }
+    if (!player) return;
 
+    player->stop();
     showGame();
 
     emuInstance->plugin->onReplacementCutsceneEnd();
@@ -336,7 +322,7 @@ void MainWindowSettings::asyncPauseVideo()
 
 void MainWindowSettings::pauseVideo()
 {
-    player->pause();
+    if (player) player->pause();
 }
 
 void MainWindowSettings::asyncUnpauseVideo()
@@ -346,34 +332,5 @@ void MainWindowSettings::asyncUnpauseVideo()
 
 void MainWindowSettings::unpauseVideo()
 {
-    player->play();
-}
-
-void MainWindowSettings::keyPressEvent(QKeyEvent* event)
-{
-    /*if (event->key() == Qt::Key_Escape) {
-        QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
-
-        if (showingSettings) {
-            if (player->playbackState() == QMediaPlayer::PlaybackState::PausedState) {
-                player->play();
-                centralWidget->setCurrentWidget(playerWidget);
-            }
-            else {
-                showGame();
-            }
-        }
-        else {
-            bool isCutscenePlaying = player->playbackState() == QMediaPlayer::PlaybackState::PlayingState;
-            if (isCutscenePlaying) {
-                // player->stop();
-                // asyncStopVideo();
-                showingSettings = !showingSettings;
-            }
-            else {
-                centralWidget->setCurrentWidget(settingsWidget);
-            }
-        }
-        showingSettings = !showingSettings;
-    }*/
+    if (player) player->play();
 }

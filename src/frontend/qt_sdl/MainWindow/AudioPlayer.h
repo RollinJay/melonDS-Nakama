@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QAudioSink>
+#include <QTimer>
 
 namespace melonMix {
 
@@ -41,6 +42,9 @@ private:
 
     quint16 m_bgmId = 0;
     bool m_playing = false;
+    // ends a fade out that never completes, as when the audio device does not ask for more
+    QTimer m_cleanupTimer;
+    bool m_fadeCompleted = false;
 };
 
 } // namespace melonMix

@@ -29,6 +29,12 @@
 #include "Config.h"
 #include "SaveManager.h"
 
+#include <atomic>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "plugins/Plugin.h"
 
 const int kMaxWindows = 4;
@@ -158,18 +164,20 @@ public:
     float inputMotionQuery(melonDS::Platform::MotionQueryType type);
 
     void setJoystick(int id);
-    void setJoystickByUniqueId(int uniqueId);
     int getJoystickID() { return joystickID; }
-    int getJoystickUniqueID() { return joystickUniqueID; }
     int getJoystickUniqueIdById(int id);
-    int getJoystickIdByUniqueId(int uniqueId);
     SDL_Joystick* getJoystick() { return joystick; }
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
 
     std::vector<int> heldKeys;
-    std::vector<int> keyStrokes;
 
+    // the loaded game's plugin (PluginDefault if it has none of its own): never null
     Plugins::Plugin* plugin = nullptr;
+    // asks the emulation thread to load the game's plugin again
+    std::atomic<bool> pluginReloadRequested {false};
+
+    void loadPlugin(melonDS::u32 gameCode);
+    void loadPluginConfigs();
 
     void touchScreen(int x, int y);
     void releaseScreen();
@@ -279,7 +287,6 @@ private:
     void setDateTime();
     void syncRTC();
 
-    melonDS::u32 gameCodeFromNdsFileAtPath(QStringList filepath);
     std::string ndsSaveFilePath();
 
     bool deleting;
@@ -385,14 +392,21 @@ private:
     int touchKeyMapping[4];
     int touchJoyMapping[4];
 
+    // Every plugin loaded so far: the renderer and the window may still use the
+    // previous one for a while. They are only few, and small.
+    std::vector<std::unique_ptr<Plugins::Plugin>> plugins;
+    // key and joystick mappings chosen by the plugin ("Joystick.A", ...), which
+    // go before those of the configuration and are not saved to it
+    std::map<std::string, int> pluginMappings;
+
     int joystickID;
-    int joystickUniqueID;
     SDL_Joystick* joystick;
     SDL_GameController* controller;
     bool hasAccelerometer = false;
     bool hasGyroscope = false;
     bool hasRumble = false;
     bool isRumbling = false;
+    bool isPluginRumbling = false; // started by the plugin, not by the game
 
     static std::shared_ptr<SDL_mutex> joyMutexGlobal;
     std::shared_ptr<SDL_mutex> joyMutex;

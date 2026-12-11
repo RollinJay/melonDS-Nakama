@@ -132,21 +132,26 @@ void EmuInstance::inputDeInit()
 void EmuInstance::inputLoadConfig()
 {
     SDL_LockMutex(joyMutex.get());
-    setJoystickByUniqueId(localCfg.GetInt("JoystickUniqueID"));
 
     Config::Table keycfg = localCfg.GetTable("Keyboard");
-    Config::Table joycfg = localCfg.GetTable("Joystick." + std::to_string(joystickUniqueID));
+    Config::Table joycfg = localCfg.GetTable("Joystick");
+
+    auto getMapping = [&](Config::Table& cfg, const std::string& device, const char* name)
+    {
+        auto it = pluginMappings.find(device + name);
+        return (it != pluginMappings.end()) ? it->second : cfg.GetInt(name);
+    };
 
     for (int i = 0; i < 12; i++)
     {
-        keyMapping[i] = keycfg.GetInt(buttonNames[i]);
-        joyMapping[i] = joycfg.GetInt(buttonNames[i]);
+        keyMapping[i] = getMapping(keycfg, "Keyboard.", buttonNames[i]);
+        joyMapping[i] = getMapping(joycfg, "Joystick.", buttonNames[i]);
     }
 
     for (int i = 0; i < HK_MAX; i++)
     {
-        hkKeyMapping[i] = keycfg.GetInt(hotkeyNames[i]);
-        hkJoyMapping[i] = joycfg.GetInt(hotkeyNames[i]);
+        hkKeyMapping[i] = getMapping(keycfg, "Keyboard.", hotkeyNames[i]);
+        hkJoyMapping[i] = getMapping(joycfg, "Joystick.", hotkeyNames[i]);
     }
 
     if (plugin != nullptr && plugin->isReady())
@@ -154,17 +159,18 @@ void EmuInstance::inputLoadConfig()
         for (int i = 0; i < plugin->customKeyMappingNames.size(); i++)
         {
             const char* name = plugin->customKeyMappingNames[i];
-            pluginKeyMapping[i] = keycfg.GetInt(name);
-            pluginJoyMapping[i] = joycfg.GetInt(name);
+            pluginKeyMapping[i] = getMapping(keycfg, "Keyboard.", name);
+            pluginJoyMapping[i] = getMapping(joycfg, "Joystick.", name);
         }
     }
 
     for (int i = 0; i < 4; i++)
     {
-        touchKeyMapping[i] = keycfg.GetInt(touchButtonNames[i]);
-        touchJoyMapping[i] = joycfg.GetInt(touchButtonNames[i]);
+        touchKeyMapping[i] = getMapping(keycfg, "Keyboard.", touchButtonNames[i]);
+        touchJoyMapping[i] = getMapping(joycfg, "Joystick.", touchButtonNames[i]);
     }
 
+    setJoystick(localCfg.GetInt("JoystickID"));
     SDL_UnlockMutex(joyMutex.get());
 }
 
@@ -251,27 +257,8 @@ float EmuInstance::inputMotionQuery(melonDS::Platform::MotionQueryType type)
 
 void EmuInstance::setJoystick(int id)
 {
-    int uniqueId = getJoystickUniqueIdById(id);
-
     SDL_LockMutex(joyMutex.get());
     joystickID = id;
-    joystickUniqueID = uniqueId;
-    openJoystick();
-    SDL_UnlockMutex(joyMutex.get());
-}
-
-void EmuInstance::setJoystickByUniqueId(int uniqueId)
-{
-    int id = getJoystickIdByUniqueId(uniqueId);
-    if (id == -1)
-    {
-        setJoystick(0);
-        return;
-    }
-
-    SDL_LockMutex(joyMutex.get());
-    joystickID = id;
-    joystickUniqueID = uniqueId;
     openJoystick();
     SDL_UnlockMutex(joyMutex.get());
 }
@@ -284,19 +271,6 @@ int EmuInstance::getJoystickUniqueIdById(int id) {
         return -1;
     }
     return (int)((JoystickVendorID << 16) | JoystickDeviceID);
-}
-
-int EmuInstance::getJoystickIdByUniqueId(int uniqueId)
-{
-    int njoy = SDL_NumJoysticks();
-    for (int i = 0; i < njoy; i++)
-    {
-        if (getJoystickUniqueIdById(i) == uniqueId)
-        {
-            return i;
-        }
-    }
-    return -1;
 }
 
 void EmuInstance::openJoystick()
@@ -316,10 +290,8 @@ void EmuInstance::openJoystick()
         return;
     }
 
-    if (joystickID >= num) {
+    if (joystickID >= num)
         joystickID = 0;
-        joystickUniqueID = getJoystickUniqueIdById(joystickID);
-    }
 
     joystick = SDL_JoystickOpen(joystickID);
 
@@ -402,10 +374,10 @@ int getEventKeyVal(QKeyEvent* event)
 
 void EmuInstance::onKeyPress(QKeyEvent* event)
 {
-    heldKeys.push_back(event->key());
+    if (std::find(heldKeys.begin(), heldKeys.end(), event->key()) == heldKeys.end())
+        heldKeys.push_back(event->key());
     int keyHK = getEventKeyVal(event);
     int keyKP = keyHK;
-    keyStrokes.push_back(keyHK);
     if (event->modifiers() != Qt::KeypadModifier)
         keyKP &= ~event->modifiers();
 
@@ -467,6 +439,8 @@ void EmuInstance::keyReleaseAll()
     keyInputMask = 0xFFF;
     keyHotkeyMask = 0;
     keyPluginMask = 0;
+    keyTouchInputMask = 0xFFFF;
+    heldKeys.clear();
 }
 
 Sint16 EmuInstance::joystickButtonDown(int val)
