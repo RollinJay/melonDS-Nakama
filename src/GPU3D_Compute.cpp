@@ -784,7 +784,7 @@ void ComputeRenderer3D::RenderFrame()
                 }
                 else
                 {
-                    Texcache.GetTexture(polygon->TexParam, polygon->Width, polygon->Height, polygon->TexPalette, variant.Texture, prevTexLayer, textureLastVariant);
+                    Texcache.GetTexture(polygon->TexParam, polygon->TexPalette, variant.Texture, prevTexLayer, textureLastVariant);
                     variant.CaptureYOffset = -1;
                 }
 
@@ -815,8 +815,8 @@ void ComputeRenderer3D::RenderFrame()
 
                 prevVariant = numVariants;
                 variants[numVariants] = variant;
-                variants[numVariants].Width  = polygon->Width;
-                variants[numVariants].Height = polygon->Height;
+                variants[numVariants].Width = TextureWidth(polygon->TexParam);
+                variants[numVariants].Height = TextureHeight(polygon->TexParam);
                 numVariants++;
                 assert(numVariants <= MaxVariants);
             foundVariant:;
@@ -859,7 +859,8 @@ void ComputeRenderer3D::RenderFrame()
             }
         }
 
-        GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, polygon);
+        if (GamePlugin && GamePlugin->changesPolygons())
+            GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, polygon);
 
         for (int i = 0; i < polygon->NumVertices; i++)
         {

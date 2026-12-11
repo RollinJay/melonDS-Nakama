@@ -6,18 +6,16 @@
 #include "GPU_Texreplace.h"
 
 #include <assert.h>
+#include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
-#include <filesystem>
-#include <fstream>
-#include <string>
-#include <sstream>
-
-#include "plugins/PluginManager.h"
+#include "plugins/Plugin.h"
 
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash/xxhash.h"
+#include "xxhash_legacy/xxhash_legacy.h"
 
 namespace melonDS
 {
@@ -53,12 +51,8 @@ class Texcache
 {
 public:
     Texcache(melonDS::GPU& gpu, Plugins::Plugin* plugin, const TexLoaderT& texloader)
-        : GPU(gpu), TexLoader(texloader) // probably better if this would be a move constructor???
-    {
-        GamePlugin = plugin;
-    }
-
-    Plugins::Plugin* GamePlugin;
+        : GPU(gpu), GamePlugin(plugin), TexLoader(texloader) // probably better if this would be a move constructor???
+    {}
 
     u64 MaskedHash(u8* vram, u32 vramSize, u32 addr, u32 size)
     {
@@ -106,6 +100,14 @@ public:
 
     bool Update(u8& clrBitmapDirty)
     {
+        FrameCount++;
+
+        // the frame must be drawn again if the textures it uses change by themselves
+        bool replacementsEnabled = GamePlugin && !GamePlugin->areReplacementTexturesDisabled();
+        bool replacementsChanged = (replacementsEnabled != ReplacementsEnabled) && !Replacements.empty();
+        replacementsChanged |= replacementsEnabled && HasAnimations;
+        ReplacementsEnabled = replacementsEnabled;
+
         auto textureDirty = GPU.VRAMDirty_Texture.DeriveState(GPU.VRAMMap_Texture, GPU);
         auto texPalDirty = GPU.VRAMDirty_TexPal.DeriveState(GPU.VRAMMap_TexPal, GPU);
 
@@ -172,26 +174,12 @@ public:
             return true;
         }
 
-        return false;
+        return replacementsChanged;
     }
 
-    int RightmostBit(u32 num) {
-        int c = 0;
-        if (num == 0) {
-            return 0;
-        }
-        while ((num & 1) == 0) {
-            num >>= 1;
-            c++;
-        }
-        return c;
-    }
-
-    bool isValidWidthOrHeight(u32 widthOrHeight) {
-        return widthOrHeight == (1 << RightmostBit(widthOrHeight));
-    }
-
-    void GetTexture(u32 texParam, u32& width, u32& height, u32 palBase, TexHandleT& textureHandle, u32& layer, u32*& helper)
+    // The texture is always the DS's, or one to show instead of it (see
+    // FindReplacement): either way its coordinates are those of the DS's texture.
+    void GetTexture(u32 texParam, u32 palBase, TexHandleT& textureHandle, u32& layer, u32*& helper)
     {
         // remove sampling and texcoord gen params
         texParam &= ~0xC00F0000;
@@ -210,47 +198,17 @@ public:
 
         auto it = Cache.find(key);
 
-        bool textureReplacementEnabled = !GamePlugin->areReplacementTexturesDisabled();
-
         if (it != Cache.end())
         {
-            bool requiresLoading = false;
-            if (textureReplacementEnabled != it->second.Texture.WasReplacementEnabled) {
-                requiresLoading = true;
-            }
-
-            auto index = it->second.Texture.CurrentIndex;
-            if (!requiresLoading) {
-                if (it->second.Texture.Countdown > 0 && it->second.Texture.Countdown-- == 1) {
-                    index++;
-
-                    if (it->second.Texture.TimePerIndex.size() == it->second.Texture.TotalScenes) {
-                        if (it->second.Texture.TimePerIndex.find(index) == it->second.Texture.TimePerIndex.end()) {
-                            index = 0;
-                        }
-                        it->second.Texture.Countdown = it->second.Texture.TimePerIndex[index] + 1;
-                    }
-                    else {
-                        requiresLoading = true;
-                    }
-                }
-                it->second.Texture.CurrentIndex = index;
-            }
-
-            if (!requiresLoading) {
-                textureHandle = it->second.Texture.TextureIDs[index];
-                layer = it->second.Texture.LayerByIndex[index];
-                width = it->second.Texture.Width;
-                height = it->second.Texture.Height;
-                helper = &it->second.LastVariant;
-                return;
-            }
+            SelectTexture(it->second, textureHandle, layer);
+            helper = &it->second.LastVariant;
+            return;
         }
 
         u32 widthLog2 = (texParam >> 20) & 0x7;
         u32 heightLog2 = (texParam >> 23) & 0x7;
-        width = 8 << widthLog2;
-        height = 8 << heightLog2;
+        u32 width = 8 << widthLog2;
+        u32 height = 8 << heightLog2;
 
         u32 addr = (texParam & 0xFFFF) * 8;
 
@@ -326,74 +284,6 @@ public:
             entry.TexPalHash = MaskedHash(GPU.VRAMFlat_TexPal, sizeof(GPU.VRAMFlat_TexPal),
                 entry.TexPalStart, entry.TexPalSize);
 
-        int oldWidth = width;
-        int oldHeight = height;
-        unsigned char* imageData = (unsigned char*)DecodingBuffer;
-        Plugins::TextureEntry* texturePtr = nullptr;
-        if (textureReplacementEnabled) {
-            std::ostringstream oss0;
-            oss0 << "-3d-";
-            for (int i = 0; i < 2; i++)
-            {
-                if (entry.TextureRAMSize[i])
-                    oss0 << static_cast<char32_t>(entry.TextureHash[i]);
-            }
-            std::string newIdentifierWithoutPal = oss0.str();
-            oss0 << "-";
-            oss0 << palBase;
-            std::string newIdentifierWithPal = oss0.str();
-
-            std::filesystem::path _assetsFolderPath = GamePlugin->gameAssetsFolderPath();
-            std::filesystem::path texturesFolder = _assetsFolderPath / "textures";
-
-            Plugins::TextureEntry& newTextureWithPal = GamePlugin->textureById(newIdentifierWithPal);
-            Plugins::TextureEntry& newTextureWithoutPal = GamePlugin->textureById(newIdentifierWithoutPal);
-
-            int channels = 4;
-            int r_width, r_height, r_channels;
-            imageData = nullptr;
-
-            Plugins::TextureEntry* textures[] = {&newTextureWithPal, &newTextureWithoutPal};
-            for (int i = 0; i < sizeof(textures) / sizeof(textures[0]); ++i) {
-                Plugins::TextureEntry* texture = textures[i];
-                auto& scene = texture->getNextScene();
-                const char* path = scene.fullPath.c_str();
-                if (imageData == nullptr && strlen(path) > 0) {
-                    imageData = Texreplace::LoadTextureFromFile(path, &r_width, &r_height, &r_channels);
-                    if (imageData != nullptr) {
-                        if (isValidWidthOrHeight(r_width) && isValidWidthOrHeight(r_height)) {
-                            printf("Loading texture %s\n", path);
-                            width = r_width;
-                            height = r_height;
-                            texturePtr = texture;
-                            break;
-                        }
-                        else {
-                            GamePlugin->errorLog("Failed to load texture %s: size must be a power of two", path);
-                            imageData = nullptr;
-                        }
-                    }
-                }
-            }
-
-            if (imageData == nullptr) {
-                imageData = (unsigned char*)DecodingBuffer;
-
-                if (GamePlugin->shouldExportTextures()) {
-                    std::string fullPathTmp = GamePlugin->tmpTextureFilePath(newIdentifierWithPal);
-                    const char* pathTmp = fullPathTmp.c_str();
-
-                    printf("Saving texture %s\n", pathTmp);
-                    Texreplace::ExportTextureAsFile(imageData, pathTmp, width, height, channels);
-                }
-            }
-
-            widthLog2 = RightmostBit(width) - 3;
-            heightLog2 = RightmostBit(height) - 3;
-            entry.WidthLog2 = widthLog2;
-            entry.HeightLog2 = heightLog2;
-        }
-
         auto& texArrays = TexArrays[widthLog2][heightLog2];
         auto& freeTextures = FreeTextures[widthLog2][heightLog2];
 
@@ -402,7 +292,7 @@ public:
             texArrays.resize(texArrays.size()+1);
             TexHandleT& array = texArrays[texArrays.size()-1];
 
-            u32 layers = 1;
+            u32 layers = std::min<u32>((8*1024*1024) / (width*height*4), 64);
 
             // allocate new array texture
             //printf("allocating new layer set for %d %d %d %d\n", width, height, texArrays.size()-1, array.ImageDescriptor);
@@ -410,66 +300,23 @@ public:
 
             for (u32 i = 0; i < layers; i++)
             {
-                freeTextures.push_back(TexArrayEntry{{{0, array}}, {{0, i}}, width, height});
+                freeTextures.push_back(TexArrayEntry{array, i});
             }
         }
 
-        if (it != Cache.end()) {
-            TexArrayEntry newStoragePlace = freeTextures[freeTextures.size()-1];
-            freeTextures.pop_back();
+        TexArrayEntry storagePlace = freeTextures[freeTextures.size()-1];
+        freeTextures.pop_back();
 
-            TexArrayEntry& storagePlace = it->second.Texture;
+        entry.Texture = storagePlace;
 
-            u32 currentIdx = storagePlace.CurrentIndex;
-            if (storagePlace.TextureIDs.find(currentIdx) != storagePlace.TextureIDs.end()) {
-                TexLoader.DeleteTexture(storagePlace.TextureIDs[currentIdx]);
-            }
+        TexLoader.UploadTexture(storagePlace.TextureID, width, height, storagePlace.Layer, DecodingBuffer);
+        //printf("using storage place %d %d | %d %d (%d)\n", width, height, storagePlace.TexArrayIdx, storagePlace.LayerIdx, array.ImageDescriptor);
 
-            u32 layers = 1;
-            auto array = TexLoader.GenerateTexture(width, height, layers);
-            storagePlace.TextureIDs[currentIdx] = array;
-            storagePlace.Countdown = texturePtr == nullptr ? 0 : (texturePtr->getLastScene().time + 1);
-            storagePlace.TimePerIndex[currentIdx] = storagePlace.Countdown;
-            storagePlace.LayerByIndex[currentIdx] = newStoragePlace.LayerByIndex[0];
-            storagePlace.WasReplacementEnabled = textureReplacementEnabled;
-            
-            entry.Texture = storagePlace;
+        if (GamePlugin && GamePlugin->replacesOrExportsTextures())
+            entry.Replacement = FindReplacement(entry, width, height, palBase);
 
-            TexLoader.UploadTexture(storagePlace.TextureIDs[currentIdx], width, height,
-                    storagePlace.LayerByIndex[currentIdx], imageData);
-
-            if (imageData != (unsigned char*)DecodingBuffer) {
-                free(imageData);
-            }
-
-            textureHandle = storagePlace.TextureIDs[currentIdx];
-            layer = storagePlace.LayerByIndex[currentIdx];
-            helper = &Cache.emplace(std::make_pair(key, entry)).first->second.LastVariant;
-        }
-        else {
-            TexArrayEntry storagePlace = freeTextures[freeTextures.size()-1];
-            freeTextures.pop_back();
-
-            storagePlace.TotalScenes = texturePtr == nullptr ? 1 : (texturePtr->totalScenes);
-
-            storagePlace.Width = oldWidth;
-            storagePlace.Height = oldHeight;
-            storagePlace.Countdown = texturePtr == nullptr ? 0 : (texturePtr->getLastScene().time + 1);
-            storagePlace.TimePerIndex[storagePlace.CurrentIndex] = storagePlace.Countdown;
-            storagePlace.WasReplacementEnabled = textureReplacementEnabled;
-            
-            entry.Texture = storagePlace;
-
-            TexLoader.UploadTexture(storagePlace.TextureIDs[storagePlace.CurrentIndex], width, height,
-                    storagePlace.LayerByIndex[storagePlace.CurrentIndex], imageData);
-
-            if (imageData != (unsigned char*)DecodingBuffer)
-                free(imageData);
-
-            textureHandle = storagePlace.TextureIDs[storagePlace.CurrentIndex];
-            layer = storagePlace.LayerByIndex[storagePlace.CurrentIndex];
-            helper = &Cache.emplace(std::make_pair(key, entry)).first->second.LastVariant;
-        }
+        SelectTexture(entry, textureHandle, layer);
+        helper = &Cache.emplace(std::make_pair(key, entry)).first->second.LastVariant;
     }
 
     void Reset()
@@ -485,22 +332,42 @@ public:
             }
         }
         Cache.clear();
+
+        for (auto& it : Replacements)
+        {
+            for (ReplacementFrame& frame : it.second.Frames)
+                TexLoader.DeleteTexture(frame.Texture);
+        }
+        Replacements.clear();
+        HasAnimations = false;
     }
 
 private:
     melonDS::GPU& GPU;
+    Plugins::Plugin* GamePlugin; // can be null
+
+    struct ReplacementFrame
+    {
+        TexHandleT Texture;
+        u32 EndTime; // frames since the start of the animation
+    };
+
+    struct TexReplacement
+    {
+        std::vector<ReplacementFrame> Frames;
+    };
+
+    // the replacements found so far, by id: kept until Reset(), as a game can
+    // unload and load a texture often
+    std::map<std::string, TexReplacement> Replacements;
+    bool HasAnimations = false;
+    bool ReplacementsEnabled = true;
+    u32 FrameCount = 0;
 
     struct TexArrayEntry
     {
-        std::map<u32, TexHandleT> TextureIDs;
-        std::map<u32, u32> LayerByIndex;
-        u32 Width;
-        u32 Height;
-        std::map<u32, u32> TimePerIndex;
-        u32 TotalScenes;
-        u32 CurrentIndex;
-        u32 Countdown;
-        bool WasReplacementEnabled;
+        TexHandleT TextureID;
+        u32 Layer;
     };
 
     struct TexCacheEntry
@@ -511,10 +378,110 @@ private:
         u32 TexPalStart, TexPalSize;
         u8 WidthLog2, HeightLog2;
         TexArrayEntry Texture;
+        const TexReplacement* Replacement; // can be null
 
         u64 TextureHash[2];
         u64 TexPalHash;
     };
+
+    void SelectTexture(const TexCacheEntry& entry, TexHandleT& textureHandle, u32& layer)
+    {
+        textureHandle = entry.Texture.TextureID;
+        layer = entry.Texture.Layer;
+
+        if (!entry.Replacement || !ReplacementsEnabled) return;
+
+        const auto& frames = entry.Replacement->Frames;
+        size_t index = 0;
+        if (frames.size() > 1)
+        {
+            u32 time = FrameCount % frames.back().EndTime;
+            while (time >= frames[index].EndTime) index++;
+        }
+        textureHandle = frames[index].Texture;
+        layer = 0;
+    }
+
+    bool LoadReplacement(const Plugins::TextureEntry& texture, TexReplacement& replacement)
+    {
+        u32 endTime = 0;
+        size_t count = texture.isAnimation() ? texture.scenes.size() : 1;
+        for (size_t i = 0; i < count && i < texture.scenes.size(); i++)
+        {
+            const std::string& path = texture.scenes[i].fullPath;
+            if (path.empty()) continue;
+
+            int width, height, channels;
+            unsigned char* data = Texreplace::LoadTextureFromFile(path.c_str(), &width, &height, &channels);
+            if (!data)
+            {
+                GamePlugin->errorLog("Failed to load texture %s", path.c_str());
+                continue;
+            }
+
+            auto isPowerOfTwo = [](int n) { return n > 0 && (n & (n - 1)) == 0; };
+            if (isPowerOfTwo(width) && isPowerOfTwo(height))
+            {
+                TexHandleT handle = TexLoader.GenerateTexture(width, height, 1);
+                TexLoader.UploadTexture(handle, width, height, 0, data);
+                endTime += texture.scenes[i].time + 1;
+                replacement.Frames.push_back({handle, endTime});
+            }
+            else
+            {
+                GamePlugin->errorLog("Failed to load texture %s: size must be a power of two", path.c_str());
+            }
+            Texreplace::FreeTexture(data);
+        }
+
+        if (replacement.Frames.size() > 1) HasAnimations = true;
+        return !replacement.Frames.empty();
+    }
+
+    // The image replacing a texture is looked for under these ids, the first two
+    // both with and without "-<palette>" at the end:
+    // - MM2-<hash> and -3d-<hash>
+    // - <hash>, with the hash that melonMix used before (also the id of exported textures)
+    const TexReplacement* FindReplacement(const TexCacheEntry& entry, u32 width, u32 height, u32 palBase)
+    {
+        std::string hash, legacyHash;
+        for (int i = 0; i < 2; i++)
+        {
+            u32 start = entry.TextureRAMStart[i], size = entry.TextureRAMSize[i];
+            if (!size) continue;
+            hash += std::to_string((u32)entry.TextureHash[i]);
+            if (start + size <= sizeof(GPU.VRAMFlat_Texture))
+                legacyHash += std::to_string((u32)KHLEG_XXH3_64bits(&GPU.VRAMFlat_Texture[start], size));
+        }
+        std::string pal = "-" + std::to_string(palBase);
+
+        const std::string ids[] = {
+            "MM2-" + hash + pal, "MM2-" + hash,
+            "-3d-" + hash + pal, "-3d-" + hash,
+            legacyHash + pal, legacyHash
+        };
+        for (const std::string& id : ids)
+        {
+            if (id.empty()) continue;
+
+            auto it = Replacements.find(id);
+            if (it != Replacements.end()) return &it->second;
+
+            const Plugins::TextureEntry* texture = GamePlugin->textureById(id);
+            if (!texture) continue;
+
+            TexReplacement replacement;
+            if (LoadReplacement(*texture, replacement))
+                return &Replacements.emplace(id, std::move(replacement)).first->second;
+        }
+
+        if (GamePlugin->shouldExportTextures())
+            Texreplace::ExportTextureAsFile((unsigned char*)DecodingBuffer,
+                GamePlugin->tmpTextureFilePath(legacyHash + pal).c_str(), width, height, 4);
+
+        return nullptr;
+    }
+
     std::unordered_map<u64, TexCacheEntry> Cache;
 
     TexLoaderT TexLoader;

@@ -1,4 +1,10 @@
 #include "GPU_Texreplace.h"
+#include "Platform.h"
+
+#include <vector>
+
+// the paths are UTF-8
+#define STBIW_WINDOWS_UTF8
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -9,34 +15,24 @@
 namespace Texreplace
 {
 
-#define CHANNELS_RGB  3
 #define CHANNELS_RGBA 4
 
 unsigned char* LoadTextureFromFile(const char* path, int* width, int* height, int* channels)
 {
-    unsigned char* imageData = stbi_load(path, width, height, channels, 0);
+    melonDS::Platform::FileHandle* file = melonDS::Platform::OpenFile(path, melonDS::Platform::FileMode::Read);
+    if (file == nullptr) {
+        return nullptr;
+    }
+    std::vector<unsigned char> fileData(melonDS::Platform::FileLength(file));
+    melonDS::Platform::FileRead(fileData.data(), fileData.size(), 1, file);
+    melonDS::Platform::CloseFile(file);
+
+    unsigned char* imageData = stbi_load_from_memory(fileData.data(), (int)fileData.size(), width, height, channels, CHANNELS_RGBA);
     if (imageData == nullptr) {
         return nullptr;
     }
 
-    // Convert RGB to RGBA (DS GPU expects 4-channel textures)
-    if (*channels == CHANNELS_RGB) {
-        unsigned char* newImageData = (unsigned char*)malloc(
-            (*height) * (*width) * CHANNELS_RGBA * sizeof(unsigned char));
-        for (int y = 0; y < (*height); ++y) {
-            for (int x = 0; x < (*width); ++x) {
-                unsigned char* oldPixel = imageData + (y * (*width) + x) * CHANNELS_RGB;
-                unsigned char* newPixel = newImageData + (y * (*width) + x) * CHANNELS_RGBA;
-                newPixel[0] = oldPixel[0];
-                newPixel[1] = oldPixel[1];
-                newPixel[2] = oldPixel[2];
-                newPixel[3] = 255;
-            }
-        }
-        stbi_image_free(imageData);
-        imageData = newImageData;
-        *channels = CHANNELS_RGBA;
-    }
+    *channels = CHANNELS_RGBA; // what stbi_load() has been asked for
     for (int y = 0; y < (*height); ++y) {
         for (int x = 0; x < (*width); ++x) {
             unsigned char* pixel = imageData + (y * (*width) + x) * CHANNELS_RGBA;
@@ -58,8 +54,16 @@ unsigned char* LoadTextureFromFile(const char* path, int* width, int* height, in
     return imageData;
 }
 
+void FreeTexture(unsigned char* imageData)
+{
+    stbi_image_free(imageData);
+}
+
 void ExportTextureAsFile(unsigned char* data, const char* path, u32 width, u32 height, u32 channels)
 {
+    // already exported?
+    if (melonDS::Platform::FileExists(path)) return;
+
     unsigned char* newImageData = (unsigned char*)malloc((height) * (width) * (channels) * sizeof(unsigned char[4]));
 
     for (int y = 0; y < height; ++y) {

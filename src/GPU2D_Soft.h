@@ -20,8 +20,6 @@
 
 #include "GPU2D.h"
 
-#include "plugins/Plugin.h"
-
 namespace melonDS
 {
 class SoftRenderer;
@@ -42,8 +40,6 @@ public:
     void DoRollbackState(Savestate* file);
 
 private:
-    Plugins::Plugin* plugin = nullptr;
-
     SoftRenderer& Parent;
 
     enum

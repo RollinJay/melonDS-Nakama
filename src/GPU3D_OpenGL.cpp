@@ -496,12 +496,29 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
     GLuint curtexid = 0;
     u32 curtexlayer = (u32)-1;
 
+    const bool changesPolygons = GamePlugin && GamePlugin->changesPolygons();
+
     for (int i = 0; i < npolys; i++)
     {
         RendererPolygon* rp = &polygons[i];
         Polygon* poly = rp->PolyData;
         u32* polyVptr = vptr;
-        bool betterPolygons = BetterPolygons;
+
+        // a plugin may have shapes that move the polygon's vertices
+        s32 scaledPositions[10][2];
+        bool changed = false;
+        if (changesPolygons)
+        {
+            for (u32 j = 0; j < poly->NumVertices; j++)
+            {
+                const Vertex* vtx = poly->Vertices[j];
+                for (int k = 0; k < 2; k++)
+                    scaledPositions[j][k] = (ScaleFactor > 1) ? ((vtx->HiresPosition[k] * ScaleFactor) >> 4) : vtx->FinalPosition[k];
+            }
+            changed = GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, poly);
+        }
+        // (the center vertex would have to move too)
+        bool betterPolygons = BetterPolygons && !changed;
 
         rp->IndicesOffset = iidx;
         rp->NumIndices = 0;
@@ -564,7 +581,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
                 else
                 {
                     u32* halp;
-                    Texcache.GetTexture(texparam, texwidth, texheight, texpal, curtexid, curtexlayer, halp);
+                    Texcache.GetTexture(texparam, texpal, curtexid, curtexlayer, halp);
                     curtexlayer |= 0xFFFF0000;
                 }
             }
@@ -633,26 +650,6 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         else // quad, pentagon, etc
         {
             rp->PrimType = GL_TRIANGLES;
-
-            if (betterPolygons)
-            {
-                u32* tmpVptr = vptr;
-                for (u32 j = 0; j < poly->NumVertices; j++)
-                {
-                    Vertex* vtx = poly->Vertices[j];
-                    tmpVptr = SetupVertex(poly, j, vtx, vtxattr, curtexlayer, tmpVptr);
-                }
-
-                s32 scaledPositions[10][2];
-                for (int i = 0; i < poly->NumVertices; i++)
-                {
-                    u32 polyXY = polyVptr[i*7];
-                    scaledPositions[i][0] = polyXY & 0xFFFF;
-                    scaledPositions[i][1] = (polyXY >> 16) & 0xFFFF;
-                }
-
-                betterPolygons = !GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, poly);
-            }
 
             if (!betterPolygons)
             {
@@ -792,25 +789,15 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         IndexBuffer[eidx++] = vidx_first;
         rp->NumEdgeIndices += 2;
 
+        if (changed)
         {
-            int indexOffset = (poly->Type != 1 && poly->NumVertices != 3 && betterPolygons) ? 1 : 0;
-
-            s32 scaledPositions[10][2];
-            for (int i = 0; i < poly->NumVertices + indexOffset; i++)
+            // the position is the first of the 7 words of a vertex
+            for (u32* v = polyVptr; v < vptr; v += 7)
             {
-                u32 polyXY = polyVptr[i*7];
-                scaledPositions[i][0] = polyXY & 0xFFFF;
-                scaledPositions[i][1] = (polyXY >> 16) & 0xFFFF;
-            }
-
-            GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, poly);
-
-            for (int i = 0; i < poly->NumVertices + indexOffset; i++)
-            {
-                s32 x = std::min(std::max(scaledPositions[i][0], 0), 256*ScaleFactor);
-                s32 y = std::min(std::max(scaledPositions[i][1], 0), 192*ScaleFactor);
-                u32 polyXY = x | (y << 16);
-                polyVptr[i*7] = polyXY;
+                int j = (v - polyVptr) / 7;
+                s32 x = std::clamp(scaledPositions[j][0], 0, 256*ScaleFactor);
+                s32 y = std::clamp(scaledPositions[j][1], 0, 192*ScaleFactor);
+                *v = x | (y << 16);
             }
         }
     }
