@@ -134,10 +134,11 @@ public:
     void leaveMatch(const QString& matchID);
     void sendMatchData(const QString& matchID, qint64 opCode, const QByteArray& data);
 
-    // Adds a matchmaker ticket (one at a time: an earlier one is removed):
-    // matchmakerMatched when it is matched, matchmakerFailed if the server
-    // refuses it.
-    void addMatchmaker(const QString& query, int minCount, int maxCount, const QJsonObject& stringProperties);
+    // Adds a matchmaker ticket (one at a time: it replaces an earlier one):
+    // matchmakerMatched when it is matched (or the earlier one just was, as it
+    // was being replaced), matchmakerFailed if the server refuses it.
+    void addMatchmaker(const QString& query, int minCount, int maxCount, const QJsonObject& stringProperties,
+                       const QJsonObject& numericProperties = QJsonObject());
     // removes the ticket, also one the server has not confirmed yet
     void removeMatchmaker();
     bool isMatchmaking() const;
@@ -191,6 +192,7 @@ private:
     QHash<QString, PendingJoin> pendingJoins;   // by cid
     QString ticket;             // the matchmaker ticket, once the server confirmed it
     QString ticketCid;          // a ticket being added
+    QString replacedTicket;     // the one before it
     QSet<QString> cancelledTicketCids;  // tickets removed before the server confirmed them
     QString pingCid;
     QElapsedTimer pingClock;

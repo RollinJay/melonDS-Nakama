@@ -206,7 +206,7 @@ bool UdpSocket::IsOpen() const
     return Sock != kInvalid;
 }
 
-bool UdpSocket::Open(u16 port, std::string& error)
+bool UdpSocket::Open(u16 port, std::string& error, bool thisComputerOnly)
 {
     Close();
     if (!InitSockets())
@@ -242,7 +242,7 @@ bool UdpSocket::Open(u16 port, std::string& error)
 
     sockaddr_in sin {};
     sin.sin_family = AF_INET;
-    sin.sin_addr.s_addr = htonl(INADDR_ANY);
+    sin.sin_addr.s_addr = htonl(thisComputerOnly ? INADDR_LOOPBACK : INADDR_ANY);
     sin.sin_port = htons(port);
     if (bind(Sock, (sockaddr*)&sin, sizeof sin) != 0)
     {
@@ -275,16 +275,35 @@ void UdpSocket::Close()
 #endif
     Sock = kInvalid;
     Port = 0;
+    Room = {};
 }
+
+// of a datagram through a room: the address in front, and the longest after it
+static constexpr int kRoomHead = 6;
+static constexpr int kRoomMost = 4096;
 
 bool UdpSocket::SendTo(const void* data, int len, const NetAddress& to)
 {
     if (Sock == kInvalid || !to.IsValid())
         return false;
+    u8 packet[kRoomHead + kRoomMost];
+    if (Room.IsValid())
+    {
+        if (len < 0 || len > kRoomMost)
+            return false;
+        for (int i = 0; i < 4; i++)
+            packet[i] = (u8)(to.IP >> (24 - 8 * i));
+        packet[4] = (u8)(to.Port >> 8);
+        packet[5] = (u8)to.Port;
+        memcpy(packet + kRoomHead, data, len);
+        data = packet;
+        len += kRoomHead;
+    }
+    const NetAddress& target = Room.IsValid() ? Room : to;
     sockaddr_in sin {};
     sin.sin_family = AF_INET;
-    sin.sin_addr.s_addr = htonl(to.IP);
-    sin.sin_port = htons(to.Port);
+    sin.sin_addr.s_addr = htonl(target.IP);
+    sin.sin_port = htons(target.Port);
     return sendto(Sock, (const char*)data, len, 0, (const sockaddr*)&sin, sizeof sin) == len;
 }
 
@@ -305,6 +324,16 @@ int UdpSocket::RecvFrom(void* buffer, int maxlen, NetAddress& from)
         {
             from.IP = ntohl(sin.sin_addr.s_addr);
             from.Port = ntohs(sin.sin_port);
+            if (Room.IsValid())
+            {
+                if (from != Room || res < kRoomHead)
+                    continue;
+                u8* head = (u8*)buffer;
+                from.IP = ((u32)head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3];
+                from.Port = (u16)((head[4] << 8) | head[5]);
+                res -= kRoomHead;
+                memmove(head, head + kRoomHead, res);
+            }
             return res;
         }
 #ifdef _WIN32

@@ -148,6 +148,8 @@ private slots:
     void onLANStartHost();
     void onLANStartClient();
     void onOnlinePlay();
+    void onPlayFriends();
+    void onHostServer();
     void onNetplayStarted();
     void onNetplayEnded(QString reason);
     void onNPStartHost();
@@ -280,6 +282,8 @@ public:
     QAction* actLANStartHost;
     QAction* actLANStartClient;
     QAction* actOnlinePlay;
+    QAction* actPlayFriends;
+    QAction* actHostServer;
     QAction* actNPStartHost;
     QAction* actNPStartClient;
     QAction* actNPTest;

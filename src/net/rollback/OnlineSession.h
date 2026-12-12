@@ -40,8 +40,9 @@ class P2PLink;
 // two computers play together only when both name the same application and
 // version. The version also covers how the machine runs: two computers whose
 // machines would compute different games must not speak the same version
-// (2: the wireless bus delivers frames at the end of a round).
-constexpr u32 kOnlineProtocolVersion = 2;
+// (2: the wireless bus delivers frames at the end of a round; 3: the 3D command
+// FIFO in the hashes holds no leftover memory).
+constexpr u32 kOnlineProtocolVersion = 3;
 constexpr const char* kOnlineApp = "melonDS-rollback";
 
 // The hash by which a session compares the players' ROMs: XXH3-128 of the

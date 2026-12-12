@@ -61,7 +61,13 @@ public:
     UdpSocket& operator=(const UdpSocket&) = delete;
 
     // port 0 binds a free port
-    bool Open(u16 port, std::string& error);
+    // (thisComputerOnly: on the loopback interface alone)
+    bool Open(u16 port, std::string& error, bool thisComputerOnly = false);
+    // From now on, talks through a program of this computer (a room's,
+    // nakama-room), which takes each datagram with its IPv4 address and port
+    // in front, and gives what comes in the same way. Nothing goes anywhere
+    // else.
+    void UseRoom(const NetAddress& program) { Room = program; }
     void Close();
     bool IsOpen() const;
     u16 LocalPort() const { return Port; }
@@ -82,6 +88,7 @@ private:
 #endif
     Handle Sock;
     u16 Port = 0;
+    NetAddress Room;    // invalid: none
 };
 
 }

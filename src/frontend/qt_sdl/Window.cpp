@@ -440,6 +440,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 actOnlinePlay = submenu->addAction("Play online (rollback)...");
                 connect(actOnlinePlay, &QAction::triggered, this, &MainWindow::onOnlinePlay);
 
+                actPlayFriends = submenu->addAction("Play with friends...");
+                connect(actPlayFriends, &QAction::triggered, this, &MainWindow::onPlayFriends);
+
+                actHostServer = submenu->addAction("Host an online server...");
+                connect(actHostServer, &QAction::triggered, this, &MainWindow::onHostServer);
+
                 /*submenu->addSeparator();
 
                 actNPStartHost = submenu->addAction("NETPLAY HOST");
@@ -1909,6 +1915,26 @@ void MainWindow::onOnlinePlay()
         return;
     }
     NetplayOnlineDialog::openDlg(this, emuInstance);
+}
+
+void MainWindow::onPlayFriends()
+{
+    if (emuInstance->getInstanceID() != 0)
+    {
+        QMessageBox::information(this, "melonDS", "Online play runs in the first melonDS window.");
+        return;
+    }
+    NetplayOnlineDialog::openDlg(this, emuInstance)->playWithFriends();
+}
+
+void MainWindow::onHostServer()
+{
+    if (emuInstance->getInstanceID() != 0)
+    {
+        QMessageBox::information(this, "melonDS", "A server is hosted from the first melonDS window.");
+        return;
+    }
+    NetplayOnlineDialog::hostServer(this, emuInstance);
 }
 
 void MainWindow::onNetplayStarted()

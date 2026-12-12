@@ -24,6 +24,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -51,9 +52,17 @@
 #include "NDS.h"
 #include "NDSCart.h"
 #include "P2PLink.h"
+#include "main.h"
+#include "netplay-servers/HostWindow.h"
+#include "netplay-servers/ServerList.h"
+#include "netplay-servers/RoomWindow.h"
+#include "netplay-servers/ServerListDialog.h"
 
 using namespace melonDS;
 using melonDS::RollbackNet::P2PLink;
+using NetplayServers::MatchSearch;
+using NetplayServers::ServerEntry;
+using NetplayServers::ServerList;
 
 // match data op codes of the channel module (src/net/rollback/server/melonds_channel.lua)
 static constexpr qint64 OP_HELLO = 0x4D440001;
@@ -97,26 +106,34 @@ NetplayOnlineDialog::Settings NetplayOnlineDialog::loadSettings()
 {
     Config::Table& cfg = emuInstance->getGlobalConfig();
     Settings s;
-    s.Server.Host = cfg.GetQString("Netplay.Server.Host");
-    s.Server.Port = cfg.GetInt("Netplay.Server.Port");
-    s.Server.Key = cfg.GetQString("Netplay.Server.Key");
-    s.Server.SSL = cfg.GetBool("Netplay.Server.SSL");
-    for (const QString& stun : cfg.GetQString("Netplay.STUN").split(',', Qt::SkipEmptyParts))
-        s.Stun << stun.trimmed();
+    ServerList* servers = serverList(emuInstance);
+    const ServerEntry server = servers->selected();
+    s.Server.Host = server.host;
+    s.Server.Port = server.port;
+    s.Server.Key = server.key;
+    s.Server.SSL = server.ssl;
+    s.Stun = server.stun;
+    if (!server.room())     // in a room, only its own
+    {
+        for (const QString& stun : cfg.GetQString("Netplay.STUN").split(',', Qt::SkipEmptyParts))
+            s.Stun << stun.trimmed();
+    }
+    s.Stun.removeDuplicates();
     s.Name = cfg.GetQString("Netplay.Name");
     if (s.Name.isEmpty())
         s.Name = emuInstance->getLocalConfig().GetQString("Firmware.Username");
-    s.Region = cfg.GetQString("Netplay.Region");
+    s.Region = servers->searchRegion().toUpper();
     s.LocalPort = cfg.GetInt("Netplay.Port");
     s.InputDelay = cfg.GetInt("Netplay.InputDelay");
     s.MaxPrediction = cfg.GetInt("Netplay.MaxPrediction");
     s.KeepSave = cfg.GetBool("Netplay.KeepSave");
-    s.DeviceID = cfg.GetQString("Netplay.DeviceID");
+    s.DeviceID = ServerList::deviceId(server, ownDeviceID());
 
     if (serverProfile)
     {
         // the launcher's server and account: for this run, and saved nowhere
         s.Server = serverProfile->Server;
+        s.DeviceID = ownDeviceID();
         if (!serverProfile->Username.isEmpty())
             s.Name = serverProfile->Username;
         if (!serverProfile->Stun.isEmpty())
@@ -151,6 +168,28 @@ QString NetplayOnlineDialog::ownDeviceID()
     return id;
 }
 
+ServerList* NetplayOnlineDialog::serverList(EmuInstance* inst)
+{
+    // the hosting window, which outlives the online window, uses it too
+    static QPointer<ServerList> list;
+    if (!list)
+    {
+        Config::Table& cfg = inst->getGlobalConfig();
+        list = new ServerList(QDir(emuDirectory).filePath("netplay"), ServerList::officialFiles("melonDS"), qApp);
+        // the one server of the settings from before there was a list
+        QString host = cfg.GetQString("Netplay.Server.Host").trimmed();
+        if (!host.isEmpty())
+            list->adopt(host, cfg.GetInt("Netplay.Server.Port"), cfg.GetQString("Netplay.Server.Key"),
+                        cfg.GetBool("Netplay.Server.SSL"));
+    }
+    return list;
+}
+
+void NetplayOnlineDialog::hostServer(QWidget* parent, EmuInstance* inst)
+{
+    NetplayServers::HostWindow::open(serverList(inst), "melonds", parent);
+}
+
 void NetplayOnlineDialog::useServerProfile(const NetplayLauncher::ServerProfile& profile)
 {
     serverProfile = profile;
@@ -183,12 +222,21 @@ NetplayOnlineDialog::NetplayOnlineDialog(QWidget* parent, EmuInstance* inst)
 
     // top: the server
     serverLabel = new QLabel("Not connected to a server.");
+    serverLabel->setTextFormat(Qt::PlainText);      // servers and friends' rooms name themselves
     connectButton = new QPushButton("Connect");
+    serversButton = new QPushButton("Servers and matchmaking...");
+    QPushButton* friendsButton = new QPushButton("Play with friends...");
+    friendsButton->setToolTip("Opens a room, or goes into a friend's with its code. It needs no server.");
+    QPushButton* hostButton = new QPushButton("Host a server...");
+    hostButton->setToolTip("Runs a server on this computer, for you and your friends");
     settingsButton = new QPushButton("Settings...");
     directButton = new QPushButton("Direct connection...");
     QHBoxLayout* top = new QHBoxLayout();
     top->addWidget(serverLabel, 1);
     top->addWidget(connectButton);
+    top->addWidget(friendsButton);
+    top->addWidget(serversButton);
+    top->addWidget(hostButton);
     top->addWidget(settingsButton);
     top->addWidget(directButton);
 
@@ -267,6 +315,10 @@ NetplayOnlineDialog::NetplayOnlineDialog(QWidget* parent, EmuInstance* inst)
     // bottom: the session
     sessionLabel = new QLabel("No game in progress.");
     leaveButton = new QPushButton("Leave the game");
+    slowLabel = new QLabel();
+    slowLabel->setTextFormat(Qt::PlainText);
+    slowLabel->setWordWrap(true);
+    slowLabel->setStyleSheet("color: #d98200; font-weight: bold;");
     QHBoxLayout* bottom = new QHBoxLayout();
     bottom->addWidget(sessionLabel, 1);
     bottom->addWidget(leaveButton);
@@ -274,12 +326,16 @@ NetplayOnlineDialog::NetplayOnlineDialog(QWidget* parent, EmuInstance* inst)
     QVBoxLayout* main = new QVBoxLayout(this);
     main->addLayout(top);
     main->addWidget(split, 1);
+    main->addWidget(slowLabel);
     main->addLayout(bottom);
 
     channelRefresh = new QTimer(this);
     channelRefresh->setInterval(15000);
 
     connect(connectButton, &QPushButton::clicked, this, &NetplayOnlineDialog::onConnectClicked);
+    connect(serversButton, &QPushButton::clicked, this, &NetplayOnlineDialog::onServersClicked);
+    connect(friendsButton, &QPushButton::clicked, this, &NetplayOnlineDialog::playWithFriends);
+    connect(hostButton, &QPushButton::clicked, this, [this]() { hostServer(this, emuInstance); });
     connect(settingsButton, &QPushButton::clicked, this, &NetplayOnlineDialog::onSettingsClicked);
     connect(directButton, &QPushButton::clicked, this, &NetplayOnlineDialog::onDirectClicked);
     connect(refreshButton, &QPushButton::clicked, this, &NetplayOnlineDialog::refreshChannels);
@@ -308,17 +364,43 @@ NetplayOnlineDialog::NetplayOnlineDialog(QWidget* parent, EmuInstance* inst)
     connect(client, &NakamaClient::roundTripMeasured, this, &NetplayOnlineDialog::onRoundTrip);
     connect(client, &NakamaClient::serverError, this, [this](QString msg) { appendChat(QString(), "Server: " + msg, true); });
 
+    connect(&quickSearch, &MatchSearch::ticket, this, [this](const MatchSearch::Ticket& t)
+    {
+        if (!quickMatching)
+            return;
+        appendChat(QString(), "Looking for " + quickSearch.describe() + "...", true);
+        client->addMatchmaker(t.query, 2, 2, QJsonObject::fromVariantMap(t.strings), QJsonObject::fromVariantMap(t.numbers));
+    });
+
+    ServerList* servers = serverList(emuInstance);
+    connect(servers, &ServerList::changed, this, &NetplayOnlineDialog::showServer);
+    connect(servers, &ServerList::pingsChanged, this, &NetplayOnlineDialog::showServer);
+    connect(servers, &ServerList::roomWarningChanged, this, &NetplayOnlineDialog::warnOfDelay);
+
     EmuThread* et = emuInstance->getEmuThread();
     connect(et, &EmuThread::netplayStatus, this, &NetplayOnlineDialog::onSessionStatus);
     connect(et, &EmuThread::netplayChat, this, &NetplayOnlineDialog::onSessionChat);
     connect(et, &EmuThread::netplayGameStarted, this, &NetplayOnlineDialog::onSessionGameStarted);
     connect(et, &EmuThread::netplayEnded, this, &NetplayOnlineDialog::onSessionEnded);
 
+    showServer();
+    warnOfDelay();
     updateButtons();
+}
+
+// in a friends' room: the player's matches have more delay
+void NetplayOnlineDialog::warnOfDelay()
+{
+    const QString warning = serverList(emuInstance)->roomWarning();
+    slowLabel->setText(warning);
+    slowLabel->setVisible(!warning.isEmpty());
+    if (!warning.isEmpty())
+        emuInstance->osdAddMessage(0xFFC040, "Slower connection: see the Play online window");
 }
 
 NetplayOnlineDialog::~NetplayOnlineDialog()
 {
+    NetplayServers::RoomWindow::forgetPlay();
     if (currentDlg == this)
         currentDlg = nullptr;
 }
@@ -343,15 +425,13 @@ void NetplayOnlineDialog::onConnectClicked()
                       "profile with --netplay-config.", true);
             return;
         }
-        QMessageBox::information(this, "melonDS", "Enter the address of a Nakama server first (Settings...).\n\n"
-                                 "Without a server, you can still play with Direct connection.");
+        QMessageBox::information(this, "melonDS", "Choose a server first (Servers and matchmaking...), or host one "
+                                 "yourself.\n\nWithout a server, you can still play with Direct connection.");
         return;
     }
-    // a profile without a device id uses this install's account
-    QString deviceID = s.DeviceID.length() >= 10 ? s.DeviceID : ownDeviceID();
     serverLabel->setText("Connecting to " + s.Server.Host + "...");
     connectButton->setText("Cancel");
-    client->connectToServer(s.Server, deviceID, s.Name);
+    client->connectToServer(s.Server, s.DeviceID, s.Name);
 }
 
 void NetplayOnlineDialog::onConnectionChanged(bool connected, QString error)
@@ -378,8 +458,12 @@ void NetplayOnlineDialog::onConnectionChanged(bool connected, QString error)
             updateButtons();
             return;
         }
+        if (!serverProfile)
+            serverList(emuInstance)->noteSignedIn();
+        const ServerEntry server = serverList(emuInstance)->selected();
+        const QString where = !serverProfile && server.room() ? server.name : s.Server.Host;
         QString via = serverProfile ? " (the launcher's server profile)" : QString();
-        serverLabel->setText("Connected to " + s.Server.Host + " as " + s.Name + via + ".");
+        serverLabel->setText("Connected to " + where + " as " + s.Name + via + ".");
         refreshChannels();
         channelRefresh->start();
         QString game, title, why;
@@ -400,6 +484,7 @@ void NetplayOnlineDialog::onConnectionChanged(bool connected, QString error)
     else
     {
         // the server drops the matchmaker ticket with the connection
+        quickSearch.stop();
         quickMatching = false;
         QString lost = serverConnected ? QString("Disconnected from the server") : QString("Could not connect to the server");
         lost += error.isEmpty() ? QString(".") : ": " + error;
@@ -407,7 +492,10 @@ void NetplayOnlineDialog::onConnectionChanged(bool connected, QString error)
         // a matched game that has not started cannot go on without the server
         if (matched && !sessionActive)
             failMatched(lost);
-        serverLabel->setText(error.isEmpty() ? QString("Not connected to a server.") : lost);
+        if (error.isEmpty())
+            showServer();
+        else
+            serverLabel->setText(lost);
         connectButton->setText("Connect");
         channelRefresh->stop();
         channelMatch.clear();
@@ -433,6 +521,78 @@ void NetplayOnlineDialog::onRoundTrip(int ms)
         sendStatus();
 }
 
+void NetplayOnlineDialog::showServer()
+{
+    // (once connected, the label says where)
+    if (client->isConnected() || client->isConnecting() || launcherMatch)
+        return;
+    ServerList* servers = serverList(emuInstance);
+    const ServerEntry s = servers->selected();
+    if (serverProfile)
+        serverLabel->setText("Not connected. Server: " + serverProfile->Server.Host + " (the launcher's)");
+    else if (s.isNull())
+        serverLabel->setText("No server yet: choose one, or host your own.");
+    else
+    {
+        QStringList parts {s.name};
+        if (!s.regionText().isEmpty())
+            parts << s.regionText();
+        if (servers->ping(s) >= 0)
+            parts << QString("%1 ms").arg(servers->ping(s));
+        else if (servers->ping(s) == ServerList::PING_NONE)
+            parts << "no answer";
+        serverLabel->setText("Not connected. Server: " + parts.join(", "));
+    }
+}
+
+void NetplayOnlineDialog::onServersClicked()
+{
+    ServerList* servers = serverList(emuInstance);
+    const QString before = servers->selected().address();
+    NetplayServers::ServerListDialog dlg(servers, this);
+    dlg.exec();
+    if (servers->selected().address() == before || serverProfile || launcherMatch || !client->isConnected())
+    {
+        if (!channelMatch.isEmpty())
+            sendStatus();       // the region may have changed
+        return;
+    }
+    if (sessionActive || matched || link)
+    {
+        appendChat(QString(), "You will play on " + servers->selected().name + " the next time you connect.", true);
+        return;
+    }
+    onConnectClicked();         // leaves the old server
+    if (!client->isConnected())
+        onConnectClicked();
+}
+
+void NetplayOnlineDialog::playWithFriends()
+{
+    QString game, title, why;
+    loadedGame(game, title, why);
+    NetplayServers::RoomWindow::open(serverList(emuInstance), "melonds", title, [this](bool lobby) { playInRoom(lobby); });
+}
+
+// Connects to the selected server, which is the room's; in a lobby, to play with whoever comes.
+void NetplayOnlineDialog::playInRoom(bool lobby)
+{
+    show();
+    raise();
+    activateWindow();
+    if (serverProfile || launcherMatch)
+        return;
+    if (sessionActive || matched || link)
+    {
+        appendChat(QString(), "Finish the game in progress first.", true);
+        return;
+    }
+    if (client->isConnected() || client->isConnecting())
+        onConnectClicked();         // leaves the old server
+    quickAtStart = lobby;
+    onConnectClicked();
+}
+
 void NetplayOnlineDialog::onSettingsClicked()
 {
     Config::Table& cfg = emuInstance->getGlobalConfig();
@@ -446,24 +606,13 @@ void NetplayOnlineDialog::onSettingsClicked()
     const bool fromProfile = serverProfile.has_value();
     const bool nameFromProfile = fromProfile && !serverProfile->Username.isEmpty();
     const bool stunFromProfile = fromProfile && !serverProfile->Stun.isEmpty();
-    QLineEdit* host = new QLineEdit(fromProfile ? serverProfile->Server.Host : cfg.GetQString("Netplay.Server.Host"));
-    host->setPlaceholderText("nakama.example.net");
-    QSpinBox* port = new QSpinBox();
-    port->setRange(1, 65535);
-    port->setValue(fromProfile ? serverProfile->Server.Port : cfg.GetInt("Netplay.Server.Port"));
-    QLineEdit* key = new QLineEdit(fromProfile ? serverProfile->Server.Key : cfg.GetQString("Netplay.Server.Key"));
-    QCheckBox* ssl = new QCheckBox("Use TLS (https/wss)");
-    ssl->setChecked(fromProfile ? serverProfile->Server.SSL : cfg.GetBool("Netplay.Server.SSL"));
     QLineEdit* name = new QLineEdit(nameFromProfile ? serverProfile->Username : cfg.GetQString("Netplay.Name"));
     name->setMaxLength(24);
     name->setPlaceholderText("your firmware nickname");
-    QLineEdit* region = new QLineEdit(cfg.GetQString("Netplay.Region"));
-    region->setMaxLength(8);
-    region->setPlaceholderText("e.g. EU, US-W");
     QLineEdit* stun = new QLineEdit(stunFromProfile ? serverProfile->Stun.join(",") : cfg.GetQString("Netplay.STUN"));
     if (fromProfile)
     {
-        QList<QWidget*> fixed {host, port, key, ssl};
+        QList<QWidget*> fixed;
         if (nameFromProfile)
             fixed << name;
         if (stunFromProfile)
@@ -490,12 +639,7 @@ void NetplayOnlineDialog::onSettingsClicked()
     keepSave->setToolTip("When a session ends, your save file gets the save your console ended with.\n"
                          "Off: online play never changes your save file.");
 
-    form->addRow("Server address:", host);
-    form->addRow("Server port:", port);
-    form->addRow("Server key:", key);
-    form->addRow("", ssl);
     form->addRow("Online name:", name);
-    form->addRow("Region:", region);
     form->addRow("STUN servers:", stun);
     form->addRow("UDP port:", udp);
     form->addRow("Input delay:", delay);
@@ -539,18 +683,10 @@ void NetplayOnlineDialog::onSettingsClicked()
         return;
 
     // (what the profile gives stays out of the settings)
-    if (!fromProfile)
-    {
-        cfg.SetQString("Netplay.Server.Host", host->text().trimmed());
-        cfg.SetInt("Netplay.Server.Port", port->value());
-        cfg.SetQString("Netplay.Server.Key", key->text().trimmed());
-        cfg.SetBool("Netplay.Server.SSL", ssl->isChecked());
-    }
     if (!nameFromProfile)
         cfg.SetQString("Netplay.Name", name->text().trimmed());
     if (!stunFromProfile)
         cfg.SetQString("Netplay.STUN", stun->text().trimmed());
-    cfg.SetQString("Netplay.Region", region->text().trimmed());
     cfg.SetInt("Netplay.Port", udp->value());
     cfg.SetInt("Netplay.InputDelay", delay->currentData().toInt());
     cfg.SetInt("Netplay.MaxPrediction", prediction->value());
@@ -922,8 +1058,9 @@ void NetplayOnlineDialog::onQuickMatchClicked()
 // ---- quick match ---------------------------------------------------------------------
 //
 // Nakama's matchmaker pairs two players whose tickets ask for the same game
-// identity, with exactly the properties and query of Nakama Matchmaker's
-// launcher (its LauncherCore::findMatch), so that players in the launcher and
+// identity, with the properties and query of Nakama Matchmaker's launcher (its
+// LauncherCore::findMatch) and the terms of the search's stage (own region,
+// nearby regions, worldwide: MatchSearch), so that players in the launcher and
 // players in this window find each other. The pair then plays as a match the
 // launcher found would: see startMatched.
 
@@ -977,19 +1114,33 @@ bool NetplayOnlineDialog::startQuickMatch(QString& why)
         return false;
     }
 
-    QJsonObject properties {
+    quickMatching = true;
+    quickIdentity = identity;
+    quickGame = game;
+    appendChat(QString(), "Looking for an opponent for " + title + "...", true);
+
+    // the server says how long the stages of a search last; one without the
+    // region module does not know the call, and the usual times hold
+    MatchSearch::Ticket ticket;
+    ticket.query = QString("+properties.game:%1 +properties.kind:melonds +properties.mode:unranked +properties.players:2")
+                       .arg(identity);
+    ticket.strings = QVariantMap {
         {"game", identity},
         {"kind", "melonds"},
         {"mode", "unranked"},
         {"players", "2"},
     };
-    QString query = QString("+properties.game:%1 +properties.kind:melonds +properties.mode:unranked +properties.players:2")
-                        .arg(identity);
-    client->addMatchmaker(query, 2, 2, properties);
-    quickMatching = true;
-    quickIdentity = identity;
-    quickGame = game;
-    appendChat(QString(), "Looking for an opponent for " + title + "...", true);
+    QPointer<NetplayOnlineDialog> self(this);
+    const int search = ++quickCount;
+    client->callRPC(MatchSearch::rulesRpc(), QJsonObject(),
+                    [self, ticket, search](bool ok, const QJsonObject& reply, const QString&)
+    {
+        if (!self || !self->quickMatching || search != self->quickCount)
+            return;
+        ServerList* servers = serverList(self->emuInstance);
+        self->quickSearch.start(ticket, servers->searchRegion(), servers->openSearch(),
+                                MatchSearch::Rules::fromJson(ok ? reply : QJsonObject()));
+    });
     sendStatus();
     updateButtons();
     return true;
@@ -999,6 +1150,7 @@ void NetplayOnlineDialog::stopQuickMatch()
 {
     if (!quickMatching)
         return;
+    quickSearch.stop();
     client->removeMatchmaker();
     quickMatching = false;
     sendStatus();
@@ -1009,6 +1161,7 @@ void NetplayOnlineDialog::onMatchmakerFailed(QString error)
 {
     if (!quickMatching)
         return;
+    quickSearch.stop();
     quickMatching = false;
     QString why = "The quick match failed: " + error;
     appendChat(QString(), why, true);
@@ -1022,6 +1175,7 @@ void NetplayOnlineDialog::onMatchmakerMatched(NakamaMatched m)
 {
     if (!quickMatching)
         return;     // cancelled meanwhile
+    quickSearch.stop();
     quickMatching = false;
     if (sessionActive || matched || link)
     {

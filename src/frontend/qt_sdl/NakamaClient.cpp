@@ -651,9 +651,12 @@ void NakamaClient::sendMatchData(const QString& matchID, qint64 opCode, const QB
     sendEnvelope("match_data_send", p);
 }
 
-void NakamaClient::addMatchmaker(const QString& query, int minCount, int maxCount, const QJsonObject& stringProperties)
+void NakamaClient::addMatchmaker(const QString& query, int minCount, int maxCount, const QJsonObject& stringProperties,
+                                 const QJsonObject& numericProperties)
 {
+    QString replaced = ticket;
     removeMatchmaker();
+    replacedTicket = replaced;
     if (!connected)
     {
         emit matchmakerFailed("not connected to the server");
@@ -666,16 +669,18 @@ void NakamaClient::addMatchmaker(const QString& query, int minCount, int maxCoun
         {"max_count", maxCount},
         {"count_multiple", 1},
         {"string_properties", stringProperties},
-        {"numeric_properties", QJsonObject()},
+        {"numeric_properties", numericProperties},
     };
     sendEnvelope("matchmaker_add", add, ticketCid);
 }
 
 void NakamaClient::removeMatchmaker()
 {
+    replacedTicket.clear();
     if (!ticket.isEmpty())
     {
-        sendEnvelope("matchmaker_remove", QJsonObject {{"ticket", ticket}});
+        // (the server refuses to remove a ticket it has just matched: ignored)
+        sendEnvelope("matchmaker_remove", QJsonObject {{"ticket", ticket}}, QString("untick-%1").arg(nextCid++));
         ticket.clear();
     }
     if (!ticketCid.isEmpty())
@@ -742,7 +747,7 @@ void NakamaClient::onSocketText(const QByteArray& text)
         // a ticket removed before the server confirmed it
         QString oldTicket = env.value("matchmaker_ticket").toObject().value("ticket").toString();
         if (!oldTicket.isEmpty())
-            sendEnvelope("matchmaker_remove", QJsonObject {{"ticket", oldTicket}});
+            sendEnvelope("matchmaker_remove", QJsonObject {{"ticket", oldTicket}}, QString("untick-%1").arg(nextCid++));
         return;
     }
     if (!cid.isEmpty() && cid == ticketCid)
@@ -763,9 +768,11 @@ void NakamaClient::onSocketText(const QByteArray& text)
         QJsonObject o = env.value("matchmaker_matched").toObject();
         NakamaMatched m;
         m.Ticket = o.value("ticket").toString();
-        if (m.Ticket.isEmpty() || m.Ticket != ticket)
+        if (m.Ticket.isEmpty() || (m.Ticket != ticket && m.Ticket != replacedTicket))
             return;     // a ticket removed meanwhile
-        ticket.clear();
+        if (m.Ticket == ticket)
+            ticket.clear();
+        removeMatchmaker();     // (the new one, when the ticket it replaced was matched)
         m.MatchID = o.value("match_id").toString();
         m.Token = o.value("token").toString();
         QString selfSession = o.value("self").toObject().value("presence").toObject().value("session_id").toString();
@@ -805,6 +812,8 @@ void NakamaClient::onSocketText(const QByteArray& text)
     }
     if (env.contains("error"))
     {
+        if (cid.startsWith("untick-"))
+            return;
         emit serverError(env.value("error").toObject().value("message").toString());
         return;
     }
