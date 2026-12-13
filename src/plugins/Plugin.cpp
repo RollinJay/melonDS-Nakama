@@ -4,6 +4,9 @@
 #include "Plugin_OGL_FinalPassFS.h"
 #include "AudioUtils.h"
 
+#include "localization/strings.h"
+#include "localization/rompatcher.h"
+
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -58,6 +61,8 @@ void Plugin::onLoadROM() {
 
     stopBackgroundMusic(0);
     _SoundtrackState = EMidiState::Stopped;
+
+    loadLocalization();
 }
 
 void Plugin::onLoadState() {
@@ -65,6 +70,24 @@ void Plugin::onLoadState() {
 
     stopBackgroundMusic(0);
     _SoundtrackState = EMidiState::Stopped;
+
+    loadLocalization();
+}
+
+void Plugin::loadLocalization() {
+    std::string language = GameLanguage.code;
+
+    std::string LocalizationFilePath = localizationFilePath(language, true);
+    if (LocalizationFilePath.empty())
+        return;
+
+    NDSCart::CartCommon* cart = nds->GetNDSCart();
+    u8* rom = (u8*)cart->GetROM();
+    u32 romLength = cart->GetROMLength();
+
+    auto modLines = ndsloc::strings::readCsvFile(LocalizationFilePath);
+    uint32_t updatedLinesCount = ndsloc::patcher::createPatch(rom, romLength, modLines);
+    bool bStep = true;
 }
 
 // The folder holding a folder of assets per game:
@@ -342,12 +365,16 @@ bool Plugin::gpuOpenGL_applyChangesToPolygon(int resolutionScale, s32 scaledPosi
 
 bool Plugin::togglePause()
 {
-    if (_RunningReplacementCutscene) {
-        if (_PausedReplacementCutscene) {
-            _ShouldUnpauseReplacementCutscene = true;
+    if (_IsReplacementCutsceneRunning) {
+        if (_ShowingCutsceneSkipMenu) {
+            // the Skip/Continue menu owns pause state; ignore the pause hotkey
+            return true;
+        }
+        if (_ReplacementCutsceneIsPaused) {
+            hideCutscenePauseMenuOverlay();
         }
         else {
-            _ShouldPauseReplacementCutscene = true;
+            showCutscenePauseMenuOverlay(0);
         }
         return true;
     }
@@ -372,17 +399,90 @@ bool Plugin::_superApplyHotkeyToInputMask(u32* InputMask, u32* HotkeyMask, u32* 
         return false;
     }
 
-    if (_RunningReplacementCutscene && !_PausedReplacementCutscene && (_SkipDsCutscene || (~(*InputMask)) & (1 << 3)) && _CanSkipHdCutscene) { // Start (skip HD cutscene)
-        _SkipDsCutscene = true;
-        if (!_ShouldTerminateIngameCutscene) { // can only skip after DS cutscene was skipped
+    // New behavior: pressing Start during an HD cutscene opens a Skip/Continue menu
+    // (pausing the video) instead of skipping immediately. Gated by a setting so the
+    // classic instant-skip behavior can be restored.
+    if (_IsReplacementCutsceneRunning) {
+        const u32 BTN_A     = (1 << 0);
+        const u32 BTN_START = (1 << 3);
+        const u32 BTN_UP    = (1 << 6);
+        const u32 BTN_DOWN  = (1 << 7);
+
+        u32 pressed = (~(*InputMask)) & 0xFFF;
+        u32 justPressed = pressed & ~_LastCutsceneMenuButtons; // rising edge only
+        _LastCutsceneMenuButtons = pressed;
+
+        if (!_ShowingCutsceneSkipMenu) {
+            if (!_ReplacementCutsceneIsPaused && (justPressed & BTN_START)) {
+                pauseReplacementCutsceneThroughPauseMenu();
+                _CutsceneMenuSoundRequest = 1; // enter
+            }
+        }
+        else {
+            if (justPressed & (BTN_UP | BTN_DOWN)) {
+                _CutsceneSkipMenuSelection = _CutsceneSkipMenuSelection == 0 ? 1 : 0;
+                updateCutscenePauseMenuOverlaySelection(_CutsceneSkipMenuSelection);
+                _CutsceneMenuSoundRequest = 2; // move
+            }
+            else if (justPressed & BTN_START) {
+                // Start always means Continue (matches the in-game menu)
+                _CutsceneMenuSoundRequest = 3; // continue
+                resumeReplacementCutsceneThroughPauseMenu();
+            }
+            else if (justPressed & BTN_A) {
+                _CutsceneMenuSoundRequest = 4; // select
+                if (_CutsceneSkipMenuSelection == 1) {
+                    skipIngamePrerenderedCutsceneThroughPauseMenu();
+                }
+                else {
+                    resumeReplacementCutsceneThroughPauseMenu();
+                }
+            }
+            // B (and everything else) does nothing while the menu is open
+        }
+
+        // While an HD cutscene is playing with the menu enabled, these buttons are
+        // reserved for the menu (open / navigate / confirm / continue) and must
+        // never reach the background DS - not only on the open/close frames but for
+        // as long as they stay held afterwards. Otherwise a Start still held for a
+        // few frames after continuing leaks through and pauses/disrupts the DS
+        // cutscene. The skip sequence below re-asserts Start when it must feed it.
+        *InputMask |= BTN_A | BTN_START | BTN_UP | BTN_DOWN;
+    }
+
+    if (isPauseMenuGameScene()) {
+        const u32 BTN_A    = (1 << 0);
+        const u32 BTN_B    = (1 << 1);
+        const u32 BTN_UP   = (1 << 6);
+        const u32 BTN_DOWN = (1 << 7);
+
+        u32 pressed = (~(*InputMask)) & 0xFFF;
+        u32 justPressed = pressed & ~_LastGamePauseMenuButtons;
+        _LastGamePauseMenuButtons = pressed;
+
+        if (justPressed & (BTN_UP | BTN_DOWN)) {
+            _GamePauseMenuSelection = _GamePauseMenuSelection == 0 ? 1 : 0;
+            if (updateGamePauseMenuOverlaySelection) updateGamePauseMenuOverlaySelection(_GamePauseMenuSelection);
+        }
+        if (justPressed & BTN_A) {
+            onGamePauseMenuConfirmPressed();
+        }
+        if (justPressed & BTN_B) {
+            onGamePauseMenuCancelPressed();
+        }
+    }
+
+    if (_SkipDsCutscene) { // Start (skip HD cutscene)
+        if (!_IsMobiCutsceneRunning && !_IsInEngineCutsceneRunning) { // can only skip after DS cutscene was skipped
             _SkipDsCutscene = false;
-            _CanSkipHdCutscene = false;
-            _ShouldStopReplacementCutscene = true;
+            if (_IsReplacementCutsceneRunning) {
+                stopReplacementCutsceneAndResumeGameAfterSkippingIngamePrerenderedCutscene();
+            }
             *InputMask |= (1<<3);
         }
         else {
             if (_StartPressCount == 0) {
-                bool requiresDoubleStart = (_CurrentCutscene->dsScreensState & 4) == 4;
+                bool requiresDoubleStart = (CurrentCutscene()->dsScreensState & 4) == 4;
                 if (requiresDoubleStart) {
                     _StartPressCount = CUTSCENE_SKIP_START_FRAMES_COUNT*2 + CUTSCENE_SKIP_INTERVAL_FRAMES_COUNT;
                 }
@@ -390,14 +490,18 @@ bool Plugin::_superApplyHotkeyToInputMask(u32* InputMask, u32* HotkeyMask, u32* 
                     _StartPressCount = CUTSCENE_SKIP_START_FRAMES_COUNT;
                 }
             }
+
+            if (_IsInEngineCutsceneRunning) {
+                // TODO: KH Press Start, press down, press A (only for Days)
+            }
         }
     }
 
-    if (_ShouldTerminateIngameCutscene && _RunningReplacementCutscene) {
+    if (_IsReplacementCutsceneRunning) {
         if (_StartPressCount > 0) {
             _StartPressCount--;
 
-            bool requiresDoubleStart = (_CurrentCutscene->dsScreensState & 4) == 4;
+            bool requiresDoubleStart = (CurrentCutscene()->dsScreensState & 4) == 4;
             if (requiresDoubleStart) {
                 if (_StartPressCount < CUTSCENE_SKIP_START_FRAMES_COUNT || _StartPressCount > CUTSCENE_SKIP_START_FRAMES_COUNT + CUTSCENE_SKIP_INTERVAL_FRAMES_COUNT) {
                     *InputMask &= ~(1<<3); // Start (skip DS cutscene)
@@ -407,8 +511,44 @@ bool Plugin::_superApplyHotkeyToInputMask(u32* InputMask, u32* HotkeyMask, u32* 
                 *InputMask &= ~(1<<3); // Start (skip DS cutscene)
             }
         }
+
+        if (isInEngineCutsceneGameScene() && _APressCount == 0)
+        {
+            _APressCount = DIALOG_SKIP_START_FRAMES_COUNT*2 + DIALOG_SKIP_INTERVAL_FRAMES_COUNT;
+        }
+        if (_APressCount > 0) {
+            _APressCount--;
+
+            bool requiresSmashingA = (CurrentCutscene()->dsScreensState & 8) == 8;
+            if (requiresSmashingA) {
+                if (_APressCount < DIALOG_SKIP_START_FRAMES_COUNT || _APressCount > DIALOG_SKIP_START_FRAMES_COUNT + DIALOG_SKIP_INTERVAL_FRAMES_COUNT) {
+                    *InputMask &= ~(1<<0); // A (skip DS cutscene)
+                }
+            }
+            else {
+                *InputMask &= ~(1<<0); // A (skip DS cutscene)
+            }
+        }
     }
 
+    return true;
+}
+
+bool Plugin::_superApplyAddonKeysToCutsceneMenu(u32* AddonMask, u32* AddonPress, int upBit, int downBit)
+{
+    if (!_ShowingCutsceneSkipMenu) {
+        return false;
+    }
+
+    u32 navPress = (*AddonPress) & (((u32)1 << upBit) | ((u32)1 << downBit));
+    if (navPress != 0) {
+        _CutsceneSkipMenuSelection = _CutsceneSkipMenuSelection == 0 ? 1 : 0;
+        updateCutscenePauseMenuOverlaySelection(_CutsceneSkipMenuSelection == 0 ? 1 : 0);
+        _CutsceneMenuSoundRequest = 2; // move
+    }
+
+    // While the menu is open it owns input; don't let command-menu keys reach the game.
+    *AddonMask = 0;
     return true;
 }
 
@@ -505,6 +645,18 @@ void Plugin::applyTouchKeyMaskToTouchControls(u16* touchX, u16* touchY, bool* is
     _superApplyTouchKeyMaskToTouchControls(touchX, touchY, isTouching, TouchKeyMask, CameraSensitivity, true);
 }
 
+std::string Plugin::localizationFilePath(std::string language, bool emptyIfFileNotFound) {
+    std::string filename = language + ".csv";
+    std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
+    std::filesystem::path fullPath = _assetsFolderPath / "localization" / filename;
+    if (!emptyIfFileNotFound || std::filesystem::exists(fullPath)) {
+        return fullPath.u8string();
+    }
+
+    return "";
+}
+
+// TODO: KH Move the two functions below to an utility class
 std::string trim(const std::string& str) {
     // Find the first non-whitespace character from the beginning
     size_t start = str.find_first_not_of(" \t\n\r\f\v");
@@ -685,70 +837,24 @@ std::string Plugin::tmpTextureFilePath(std::string texture) {
     return (tmpFolderPath / (texture + ".png")).u8string();
 }
 
-bool Plugin::ShouldTerminateIngameCutscene() {return _ShouldTerminateIngameCutscene;}
-bool Plugin::StoppedIngameCutscene() {
-    if (_StoppedIngameCutscene) {
-        _StoppedIngameCutscene = false;
-        return true;
-    }
-    return false;
-}
-bool Plugin::ShouldStartReplacementCutscene() {
-    if (_ShouldStartReplacementCutscene) {
-        _ShouldStartReplacementCutscene = false;
-        return true;
-    }
-    return false;
-}
-bool Plugin::StartedReplacementCutscene() {
-    if (_StartedReplacementCutscene) {
-        _StartedReplacementCutscene = false;
-        return true;
-    }
-    return false;
-}
-bool Plugin::RunningReplacementCutscene() {return _RunningReplacementCutscene;}
-bool Plugin::ShouldPauseReplacementCutscene() {
-    if (_ShouldPauseReplacementCutscene) {
-        _ShouldPauseReplacementCutscene = false;
-        _PausedReplacementCutscene = true;
-        return true;
-    }
-    return false;
-}
-bool Plugin::ShouldUnpauseReplacementCutscene() {
-    if (_ShouldUnpauseReplacementCutscene) {
-        _ShouldUnpauseReplacementCutscene = false;
-        _PausedReplacementCutscene = false;
-        return true;
-    }
-    return false;
-}
-bool Plugin::ShouldStopReplacementCutscene() {
-    if (_ShouldStopReplacementCutscene) {
-        _ShouldStopReplacementCutscene = false;
-        return true;
-    }
-    return false;
-}
-bool Plugin::ShouldReturnToGameAfterCutscene() {return _ShouldReturnToGameAfterCutscene;}
-bool Plugin::ShouldUnmuteAfterCutscene() {
-    if (_ShouldUnmuteAfterCutscene) {
-        _ShouldUnmuteAfterCutscene = false;
-        return true;
-    }
-    return false;
-}
-CutsceneEntry* Plugin::CurrentCutscene() {return _CurrentCutscene;};
+bool Plugin::IsReplacementCutsceneRunning() {return _IsReplacementCutsceneRunning;}
 
-CutsceneEntry* Plugin::detectTopScreenMobiCutscene()
+CutsceneEntry* Plugin::CurrentCutscene() {return _CutscenesQueue[_CurrentCutsceneIndex];};
+
+CutsceneEntry* Plugin::detectTopScreenCutscene()
 {
     if (GameScene == -1)
     {
         return nullptr;
     }
 
-    u32 cutsceneAddressValue = 0;
+    u32 cutsceneAddressValue = detectTopScreenInEngineCutsceneId();
+    CutsceneEntry* cutscene2 = getInEngineCutsceneById(cutsceneAddressValue);
+    if (cutscene2 != nullptr)
+    {
+        return cutscene2;
+    }
+
     u32 cutsceneAddress = detectTopScreenMobiCutsceneAddress();
     if (cutsceneAddress != 0) {
         cutsceneAddressValue = nds->ARM7Read32(cutsceneAddress);
@@ -760,7 +866,7 @@ CutsceneEntry* Plugin::detectTopScreenMobiCutscene()
     return getMobiCutsceneByAddress(cutsceneAddressValue);
 }
 
-CutsceneEntry* Plugin::detectBottomScreenMobiCutscene()
+CutsceneEntry* Plugin::detectBottomScreenCutscene()
 {
     if (GameScene == -1)
     {
@@ -778,10 +884,21 @@ CutsceneEntry* Plugin::detectBottomScreenMobiCutscene()
 
     return getMobiCutsceneByAddress(cutsceneAddressValue2);
 }
+std::string Plugin::pauseMenuTitle()
+{
+    return Plugins::menuStrings(cutsceneMenuLanguage()).title;
+}
+
+std::vector<std::string> Plugin::cutsceneMenuButtonLabels()
+{
+    const Plugins::MenuStrings& strings = Plugins::menuStrings(cutsceneMenuLanguage());
+    return { strings.cont, strings.skip };
+}
+
 CutsceneEntry* Plugin::detectCutscene()
 {
-    CutsceneEntry* cutscene1 = detectTopScreenMobiCutscene();
-    CutsceneEntry* cutscene2 = detectBottomScreenMobiCutscene();
+    CutsceneEntry* cutscene1 = detectTopScreenCutscene();
+    CutsceneEntry* cutscene2 = detectBottomScreenCutscene();
 
     if (cutscene1 == nullptr && cutscene2 != nullptr) {
         cutscene1 = cutscene2;
@@ -796,110 +913,269 @@ void Plugin::refreshCutscene()
     return;
 #endif
 
-    bool isCutsceneScene = isCutsceneGameScene();
-    CutsceneEntry* cutscene = detectCutscene();
+    if (startReplacementCutscene == nullptr)
+    {
+        return;
+    }
 
-    if (_ReplayLimitCount > 0) {
-        _ReplayLimitCount--;
+    CutsceneEntry* cutscene = detectCutscene();
+    bool isSequenceOfEqualCutscenes = _CutscenesQueue.size() > (_CurrentCutsceneIndex + 1) &&
+            strcmp(_CutscenesQueue[_CurrentCutsceneIndex]->MmName, _CutscenesQueue[_CurrentCutsceneIndex + 1]->MmName) == 0;
+
+    if (_DidReplacementCutsceneFailedToPlay || (!_IsReplacementCutsceneRunning && !_IsMobiCutsceneRunning &&
+            !_IsInEngineCutsceneRunning && _IsIngameOrReplacementCutsceneRunning && canReturnToGameAfterReplacementCutscene())) {
+        _APressCount = 0;
+        _StartPressCount = 0;
+
+        if (_DidReplacementCutsceneFailedToPlay)
+        {
+            _IsReplacementCutsceneRunning = false;
+            _IsMobiCutsceneRunning = false;
+            _IsInEngineCutsceneRunning = false;
+        }
+
+        _IsIngameOrReplacementCutsceneRunning = false;
+        _LastCutscene = _CutscenesQueue[_CurrentCutsceneIndex];
+
+        while (_CurrentCutsceneIndex + 1 > 0) {
+            _CutscenesQueue.erase(_CutscenesQueue.begin());
+            _CurrentCutsceneIndex--;
+        }
+        _CurrentCutsceneIndex = 0;
+
+        if (!_DidReplacementCutsceneFailedToPlay && !_CutscenesQueue.empty())
+        {
+            printf("Playing next cutscene on queue: %s\n", _CutscenesQueue[_CurrentCutsceneIndex]->Name);
+            bool isMobiCutsceneRunning = (_CutscenesQueue[_CurrentCutsceneIndex]->dsScreensState & 1) == 1;
+            _PlayFrameLimitCount = isMobiCutsceneRunning ? 10 : 60;
+            _PostVideoFrameCount = _CutscenesQueue[_CurrentCutsceneIndex]->postVideoFrameCount;
+            _IsMobiCutsceneRunning = isMobiCutsceneRunning;
+            _IsInEngineCutsceneRunning = !isMobiCutsceneRunning;
+            _IsReplacementCutsceneRunning = true;
+            _IsIngameOrReplacementCutsceneRunning = true;
+            _IsUnskippableCutscene = isUnskippableMobiCutscene(_CutscenesQueue[_CurrentCutsceneIndex]);
+            std::string videoPath = replacementCutsceneFilePath(_CutscenesQueue[_CurrentCutsceneIndex]);
+            std::string subtitlesPath = replacementCutsceneSubtitlesFilePath(_CutscenesQueue[_CurrentCutsceneIndex]);
+            startReplacementCutscene(videoPath, subtitlesPath);
+        }
+        else
+        {
+            printf("Resuming game\n");
+            resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded();
+        }
+
+        _ReplayFrameLimitCount = 60;
+
+        if (!_DidReplacementCutsceneFailedToPlay && _CutscenesQueue.empty()) {
+            u32 cutsceneAddress = detectTopScreenMobiCutsceneAddress();
+            if (cutsceneAddress != 0) {
+                nds->ARM7Write32(cutsceneAddress, 0x0);
+            }
+
+            u32 cutsceneAddress2 = detectBottomScreenMobiCutsceneAddress();
+            if (cutsceneAddress2 != 0) {
+                nds->ARM7Write32(cutsceneAddress2, 0x0);
+            }
+        }
+
+        _DidReplacementCutsceneFailedToPlay = false;
+    }
+
+    if (cutscene != nullptr) {
+        for (auto blacklistedCutscene : _CutscenesBlacklist) {
+            if (cutscene->usAddress == blacklistedCutscene->usAddress) {
+                cutscene = nullptr;
+                break;
+            }
+        }
+    }
+
+    if (_ReplayFrameLimitCount > 0) {
+        _ReplayFrameLimitCount--;
         if (cutscene != nullptr && cutscene->usAddress == _LastCutscene->usAddress) {
             cutscene = nullptr;
         }
     }
 
-    
+    if (_PlayFrameLimitCount > 0) {
+        _PlayFrameLimitCount--;
+    }
+
+    if (_PlayFrameLimitCount == 0 && _IsMobiCutsceneRunning) {
+        if (didMobiCutsceneEnded()) {
+            if (_PostVideoFrameCount > 0) {
+                _PostVideoFrameCount--;
+            }
+
+            if (_PostVideoFrameCount == 0) {
+                printf("Ingame Mobi cutscene terminated\n");
+
+                _IsMobiCutsceneRunning = false;
+
+                if (isSequenceOfEqualCutscenes) {
+                    _LastCutscene = _CutscenesQueue[_CurrentCutsceneIndex];
+                    _CurrentCutsceneIndex++;
+
+                    bool isMobiCutsceneRunning = (_CutscenesQueue[_CurrentCutsceneIndex]->dsScreensState & 1) == 1;
+                    _PlayFrameLimitCount = isMobiCutsceneRunning ? 10 : 60;
+                    _PostVideoFrameCount = _CutscenesQueue[_CurrentCutsceneIndex]->postVideoFrameCount;
+                    _IsMobiCutsceneRunning = isMobiCutsceneRunning;
+                    _IsInEngineCutsceneRunning = !isMobiCutsceneRunning;
+
+                    u32 cutsceneAddress = detectTopScreenMobiCutsceneAddress();
+                    if (cutsceneAddress != 0) {
+                        nds->ARM7Write32(cutsceneAddress, 0x0);
+                    }
+
+                    u32 cutsceneAddress2 = detectBottomScreenMobiCutsceneAddress();
+                    if (cutsceneAddress2 != 0) {
+                        nds->ARM7Write32(cutsceneAddress2, 0x0);
+                    }
+                }
+                else {
+                    pauseEmulatorAfterIngamePrerenderedCutsceneEndedBeforeReplacementCutscene();
+                }
+            }
+        }
+    }
+
+    if (_PlayFrameLimitCount == 0 && _IsInEngineCutsceneRunning) {
+        if (didInEngineCutsceneEnded()) {
+            if (_PostVideoFrameCount > 0) {
+                _PostVideoFrameCount--;
+            }
+
+            if (_PostVideoFrameCount == 0) {
+                printf("Ingame in engine cutscene terminated\n");
+
+                _IsInEngineCutsceneRunning = false;
+
+                if (isSequenceOfEqualCutscenes) {
+                    _LastCutscene = _CutscenesQueue[_CurrentCutsceneIndex];
+                    _CurrentCutsceneIndex++;
+
+                    bool isMobiCutsceneRunning = (_CutscenesQueue[_CurrentCutsceneIndex]->dsScreensState & 1) == 1;
+                    _PlayFrameLimitCount = isMobiCutsceneRunning ? 10 : 60;
+                    _PostVideoFrameCount = _CutscenesQueue[_CurrentCutsceneIndex]->postVideoFrameCount;
+                    _IsMobiCutsceneRunning = isMobiCutsceneRunning;
+                    _IsInEngineCutsceneRunning = !isMobiCutsceneRunning;
+                }
+                else {
+                    pauseEmulatorAfterIngamePrerenderedCutsceneEndedBeforeReplacementCutscene();
+                }
+            }
+        }
+    }
+
     if (cutscene != nullptr) {
-        onIngameCutsceneIdentified(cutscene);
-    }
+        std::string path = replacementCutsceneFilePath(cutscene);
 
-    // Natural progression for all cutscenes
-    if (_ShouldTerminateIngameCutscene && !_RunningReplacementCutscene && isCutsceneScene) {
-        _ShouldStartReplacementCutscene = true;
-    }
-
-    if (_ShouldTerminateIngameCutscene && _RunningReplacementCutscene && didMobiCutsceneEnded()) {
-        onTerminateIngameCutscene();
-    }
-
-    if (_ShouldReturnToGameAfterCutscene && canReturnToGameAfterReplacementCutscene()) {
-        onReturnToGameAfterCutscene();
-    }
-}
-
-void Plugin::onIngameCutsceneIdentified(CutsceneEntry* cutscene) {
-    if (_CurrentCutscene != nullptr && _CurrentCutscene->usAddress == cutscene->usAddress) {
-        return;
-    }
-
-    std::string path = replacementCutsceneFilePath(cutscene);
-    if (path == "") {
-        return;
-    }
-
-    if (_CurrentCutscene != nullptr) {
-        _NextCutscene = cutscene;
-        return;
-    }
-
-    printf("Preparing to load cutscene: %s\n", cutscene->Name);
-
-    _CanSkipHdCutscene = true;
-    _CurrentCutscene = cutscene;
-    _NextCutscene = nullptr;
-    _ShouldTerminateIngameCutscene = true;
-    _IsUnskippableCutscene = isUnskippableMobiCutscene(cutscene);
-}
-void Plugin::onTerminateIngameCutscene() {
-    if (_CurrentCutscene == nullptr) {
-        return;
-    }
-    printf("Ingame cutscene terminated\n");
-    _ShouldTerminateIngameCutscene = false;
-    _StoppedIngameCutscene = true;
-
-    if (_IsUnskippableCutscene) {
-        _StoppedIngameCutscene = false;
-    }
-}
-void Plugin::onReplacementCutsceneStarted() {
-    printf("Cutscene started\n");
-    _ShouldStartReplacementCutscene = false;
-    _StartedReplacementCutscene = true;
-    _RunningReplacementCutscene = true;
-}
-
-void Plugin::onReplacementCutsceneEnd() {
-    printf("Replacement cutscene ended\n");
-    _StartedReplacementCutscene = false;
-    _RunningReplacementCutscene = false;
-    _ShouldStopReplacementCutscene = false;
-    _ShouldReturnToGameAfterCutscene = true;
-    _ShouldHideScreenForTransitions = false;
-}
-void Plugin::onReturnToGameAfterCutscene() {
-    printf("Returning to the game\n");
-    _StartPressCount = 0;
-    _IsUnskippableCutscene = false;
-    _ShouldStartReplacementCutscene = false;
-    _StartedReplacementCutscene = false;
-    _RunningReplacementCutscene = false;
-    _ShouldReturnToGameAfterCutscene = false;
-    _ShouldUnmuteAfterCutscene = true;
-
-    _LastCutscene = _CurrentCutscene;
-    _CurrentCutscene = nullptr;
-    _ReplayLimitCount = 30;
-
-    if (_NextCutscene == nullptr) {
-        u32 cutsceneAddress = detectTopScreenMobiCutsceneAddress();
-        if (cutsceneAddress != 0) {
-            nds->ARM7Write32(cutsceneAddress, 0x0);
-        }
-
-        u32 cutsceneAddress2 = detectBottomScreenMobiCutsceneAddress();
-        if (cutsceneAddress2 != 0) {
-            nds->ARM7Write32(cutsceneAddress2, 0x0);
+        int targetAddress = cutscene->usAddress;
+        bool isInQueue = std::find_if(_CutscenesQueue.begin(), _CutscenesQueue.end(),
+            [targetAddress](const CutsceneEntry* entry) {
+                return entry != nullptr && entry->usAddress == targetAddress;
+            }) != _CutscenesQueue.end();
+        if (!isInQueue && !path.empty()) {
+            if (!_CutscenesQueue.empty()) {
+                printf("Adding cutscene to queue: %s\n", cutscene->Name);
+                _CutscenesQueue.push_back(cutscene);
+            }
+            else {
+                printf("Preparing to load cutscene: %s\n", cutscene->Name);
+                bool isMobiCutsceneRunning = (cutscene->dsScreensState & 1) == 1;
+                _PlayFrameLimitCount = isMobiCutsceneRunning ? 10 : 60;
+                _PostVideoFrameCount = cutscene->postVideoFrameCount;
+                _IsMobiCutsceneRunning = isMobiCutsceneRunning;
+                _IsInEngineCutsceneRunning = !isMobiCutsceneRunning;
+                _IsReplacementCutsceneRunning = true;
+                _IsIngameOrReplacementCutsceneRunning = true;
+                _CutscenesQueue.push_back(cutscene);
+                _IsUnskippableCutscene = isUnskippableMobiCutscene(cutscene);
+                std::string videoPath = replacementCutsceneFilePath(cutscene);
+                std::string subtitlesPath = replacementCutsceneSubtitlesFilePath(cutscene);
+                startReplacementCutscene(videoPath, subtitlesPath);
+            }
         }
     }
+}
+
+void Plugin::pauseReplacementCutsceneThroughPauseMenu()
+{
+    _ShowingCutsceneSkipMenu = true;
+    _ReplacementCutsceneIsPaused = true;
+    _CutsceneSkipMenuSelection = 0;
+
+    showCutscenePauseMenuOverlay(0);
+}
+
+void Plugin::skipIngamePrerenderedCutsceneThroughPauseMenu()
+{
+    printf("Skip ingame cutscene through pause menu\n");
+
+    _ShowingCutsceneSkipMenu = false;
+    _ReplacementCutsceneIsPaused = false;
+    _CutsceneSkipMenuSelection = 0;
+
+    _SkipDsCutscene = true;
+}
+
+void Plugin::resumeReplacementCutsceneThroughPauseMenu()
+{
+    _ShowingCutsceneSkipMenu = false;
+    _ReplacementCutsceneIsPaused = false;
+    _CutsceneSkipMenuSelection = 0;
+
+    hideCutscenePauseMenuOverlay();
+}
+
+void Plugin::stopReplacementCutsceneAndResumeGameAfterSkippingIngamePrerenderedCutscene() {
+    printf("Stop replacement cutscene and resume game\n");
+
+    _ShowingCutsceneSkipMenu = false;
+    _CutsceneSkipMenuSelection = 0;
+    _LastCutsceneMenuButtons = 0;
+
+    _IsReplacementCutsceneRunning = false;
+    stopReplacementCutsceneAndResumeEmulator();
+}
+
+void Plugin::skipIngamePrerenderedCutsceneAfterReplacementCutsceneFinishesNaturally()
+{
+    printf("Resume game after stopping replacement cutscene\n");
+
+    if (_CutscenesQueue.size() <= 1)
+    {
+        if (_IsMobiCutsceneRunning || _IsInEngineCutsceneRunning)
+        {
+            _SkipDsCutscene = true;
+        }
+        else
+        {
+            _IsReplacementCutsceneRunning = false;
+            resumeHiddenEmulatorAfterReplacementCutsceneStopped();
+        }
+    }
+    else
+    {
+        _IsReplacementCutsceneRunning = false;
+        resumeHiddenEmulatorAfterReplacementCutsceneStopped();
+    }
+}
+
+void Plugin::resumeIngamePrerenderedCutsceneAfterReplacementCutsceneFailedToPlay(std::string error)
+{
+    printf("Resume game after replacement cutscene failed to play\n");
+
+    if (postMessageToOsd != nullptr)
+    {
+        postMessageToOsd("Failed to play " + replacementCutsceneFilePath(_CutscenesQueue[0]));
+        postMessageToOsd("Cause of failure: " + error);
+    }
+
+    _CutscenesBlacklist.push_back(_CutscenesQueue[0]);
+
+    _DidReplacementCutsceneFailedToPlay = true;
+    resumeHiddenEmulatorAfterReplacementCutsceneStopped();
 }
 
 std::vector<std::string> Plugin::audioPackNames() {
@@ -1006,13 +1282,20 @@ void Plugin::loadBgmRedirections() {
                 }
             }
 
-            if (strlen(linebuf) == 0
-                || linebuf[0] == '#'
-                || linebuf[0] == ';') {
+            const char* line = linebuf;
+            if (firstLine)
+            {
+                firstLine = false;
+                line = skipUtf8Bom(line);
+            }
+
+            if (strlen(line) == 0
+                || line[0] == '#'
+                || line[0] == ';') {
                 continue;
             }
 
-            if (sscanf(linebuf, "%[^=]=%[^\n]", entryname, entryval) == 2) {
+            if (sscanf(line, "%[^=]=%[^\n]", entryname, entryval) == 2) {
                 _BgmRedirectors[trim_str(entryname)] = trim_str(entryval);
             }
         }
@@ -1247,7 +1530,7 @@ bool Plugin::isMouseCursorGrabbed() {
 
 bool Plugin::_superShouldRenderFrame()
 {
-    if (_ShouldTerminateIngameCutscene && _RunningReplacementCutscene)
+    if (_IsIngameOrReplacementCutsceneRunning)
     {
         return false;
     }
@@ -1270,13 +1553,37 @@ bool Plugin::setGameScene(int newGameScene)
     return updated;
 }
 
+void Plugin::refreshGamePauseMenuOverlay()
+{
+    bool shouldShow = isPauseMenuGameScene();
+    if (shouldShow == _ShowingGamePauseMenuOverlay)
+    {
+        return;
+    }
+    _ShowingGamePauseMenuOverlay = shouldShow;
+
+    if (shouldShow)
+    {
+        if (showGamePauseMenuOverlay) showGamePauseMenuOverlay();
+    }
+    else
+    {
+        _GamePauseMenuSelection = 0;
+        _LastGamePauseMenuButtons = 0;
+        onGamePauseMenuOverlayHidden();
+        if (hideGamePauseMenuOverlay) hideGamePauseMenuOverlay();
+    }
+}
+
 bool Plugin::refreshGameScene()
 {
     int newGameScene = detectGameScene();
-    
+
     debugLogs(newGameScene);
 
     bool updated = setGameScene(newGameScene);
+
+    refreshGamePauseMenuOverlay();
 
     refreshCutscene();
 
@@ -1320,15 +1627,27 @@ void Plugin::_superLoadConfigs(
     EnhancedGraphics = !getBoolConfig(root + ".DisableEnhancedGraphics");
     SingleScreenMode = !getBoolConfig(root + ".DisableSingleScreenMode");
     AutomaticallyMapJoysticks = !getBoolConfig(root + ".DisableAutomaticJoystickMapping");
+    JoystickDefaultsApplied = getBoolConfig(root + ".JoystickDefaultsApplied");
     DisableReplacementTextures = false;
     FastForwardLoadingScreens = getBoolConfig(root + ".FastForwardLoadingScreens");
     DaysDisableHisMemories = getBoolConfig(root + ".DaysDisableHisMemories");
     ExportTextures = getBoolConfig(root + ".ExportTextures");
     hasTexturesFolder = -1;
     FullscreenOnStartup = getBoolConfig(root + ".FullscreenOnStartup");
+    SyncSettingsWithHDCollection = !getBoolConfig(root + ".DisableHDCollectionSync");
     UIScale = getIntConfig(root + ".HUDScale");
     UIScale = (UIScale == 0) ? 4 : UIScale;
     SelectedAudioPack = getStringConfig(root + ".AudioPack");
+    HDCutscenesEnabled = !getBoolConfig(root + ".DisableHDCutscenes");
+    SubtitlesEnabled = !getBoolConfig(root + ".DisableSubtitles");
+    JoystickConfirmIndex = getIntConfig("Instance0.JoystickConfirmIndex");
+
+    int index = getIntConfig("Instance0.Firmware.TrueLanguage");
+    int dsCode = getIntConfig("Instance0.Firmware.Language");
+    dsCode = (dsCode == 1) ? 0 : (dsCode == 0) ? 1 : dsCode;
+    index = (index > 0) ? (index - 1) : dsCode;
+    GameLanguageIndex = index;
+    GameLanguage = Plugins::languages[index];
 }
 void Plugin::loadConfigs(
     std::function<bool(std::string)> getBoolConfig,

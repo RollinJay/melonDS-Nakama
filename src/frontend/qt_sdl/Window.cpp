@@ -42,6 +42,14 @@
 #include <QCommandLineParser>
 #include <QDesktopServices>
 #include <QStackedWidget>
+#include <QTimer>
+#ifndef _WIN32
+#include <QGuiApplication>
+#include <QSocketNotifier>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <signal.h>
+#endif
 
 #include "main.h"
 #include "CheatsDialog.h"
@@ -49,6 +57,7 @@
 #include "EmuSettingsDialog.h"
 #include "InputConfig/InputConfigDialog.h"
 #include "MainWindow/MainWindowSettings.h"
+#include "MainWindow/SettingsView.h"
 #include "PluginSettingsDialog.h"
 #include "VideoSettingsDialog.h"
 #include "CameraSettingsDialog.h"
@@ -62,6 +71,7 @@
 #include "RAMInfoDialog.h"
 #include "TitleManagerDialog.h"
 #include "PowerManagement/PowerManagementDialog.h"
+#include "localization/FileSystemDialog.h"
 
 #include "Platform.h"
 #include "Config.h"
@@ -145,6 +155,16 @@ static bool FileExtensionInList(const QString& filename, const QStringList& exte
     return std::any_of(extensions.cbegin(), extensions.cend(), [&](const auto& ext) {
         return filename.endsWith(ext, cs);
     });
+}
+
+static QStringList toQStringList(const std::vector<std::string>& v)
+{
+    QStringList result;
+    result.reserve((int)v.size());
+    for (const std::string& s : v) {
+        result.append(QString::fromStdString(s));
+    }
+    return result;
 }
 
 static bool MimeTypeInList(const QMimeType& mimetype, const QStringList& superTypeNames)
@@ -416,6 +436,9 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 actRAMInfo = menu->addAction("RAM search");
                 connect(actRAMInfo, &QAction::triggered, this, &MainWindow::onRAMInfo);
 
+                actFilesystemMenu = menu->addAction("Filesystem / Localization");
+                connect(actFilesystemMenu, &QAction::triggered, this, &MainWindow::onOpenFilesystemMenu);
+
                 actTitleManager = menu->addAction("Manage DSi titles");
                 connect(actTitleManager, &QAction::triggered, this, &MainWindow::onOpenTitleManager);
             }
@@ -600,6 +623,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         {
             QMenu * menu = menubar->addMenu("Config");
 
+            actGameSettings = menu->addAction("Game Settings...");
+            connect(actGameSettings, &QAction::triggered, this, &MainWindow::onShowGameSettings);
+            menu->addSeparator();
+
             actPluginSettings = menu->addAction("Plugin settings");
             connect(actPluginSettings, &QAction::triggered, this, &MainWindow::onOpenPluginSettings);
 
@@ -780,6 +807,18 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     onUpdateInterfaceSettings();
 
     updateMPInterface(MPInterface::GetType());
+
+    // Config is loaded by now (inputInit/inputLoadConfig runs before the window is built), so the
+    // Game Settings shortcut reflects the real HK_OpenSettings binding.
+    refreshSettingsShortcut();
+
+    // Become the macOS key window at launch even when started from a terminal/IDE (otherwise the
+    // window isn't focused until clicked). Deferred so it runs once the event loop / native window
+    // are ready.
+    QTimer::singleShot(0, this, [this]() {
+        raise();
+        activateWindow();
+    });
 }
 
 MainWindow::~MainWindow()
@@ -821,7 +860,12 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     if (!emuInstance) return;
 
-    QByteArray geom = saveGeometry();
+    // If we are closing while in borderless fullscreen, persist the underlying
+    // windowed geometry (saved when entering it) instead of the screen-covering
+    // frameless one, so the window reopens at its normal size.
+    QByteArray geom = (fullscreenActive && (windowFlags() & Qt::FramelessWindowHint) && !savedGeometry.isEmpty())
+        ? savedGeometry
+        : saveGeometry();
     QByteArray enc = geom.toBase64(QByteArray::Base64Encoding);
     windowCfg.SetString("Geometry", enc.toStdString());
     Config::Save();
@@ -903,6 +947,9 @@ void MainWindow::showGame()
 {
     QStackedWidget* centralWidget = (QStackedWidget*)this->centralWidget();
     centralWidget->setCurrentWidget(panel);
+    // Give the game panel keyboard focus so F10 (and game input) works without a priming click.
+    // Reached at startup (via createScreenPanel) and on cutscene end.
+    if (panel) panel->setFocus();
 }
 
 GL::Context* MainWindow::getOGLContext()
@@ -969,12 +1016,27 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
     // TODO!! REMOVE ME IN RELEASE BUILDS!!
     //if (event->key() == Qt::Key_F11) emuInstance->getNDS()->debug(0);
 
+    QStackedWidget* cw = (QStackedWidget*)centralWidget();
+    if (settingsView && cw->currentWidget() == settingsView)
+    {
+        QApplication::sendEvent(settingsView, event);
+        return;
+    }
+
+    MainWindowSettings::keyPressEvent(event);
     emuInstance->onKeyPress(event);
+    // Opening the settings overlay by keyboard is handled by the "Game Settings" menu action's
+    // shortcut (onShowGameSettings) so the key is claimed by Qt's shortcut system — a raw
+    // keyPressEvent check would miss bare function keys on macOS.
 }
 
 void MainWindow::keyReleaseEvent(QKeyEvent* event)
 {
     if (event->isAutoRepeat()) return;
+
+    QStackedWidget* cw = (QStackedWidget*)centralWidget();
+    if (settingsView && cw->currentWidget() == settingsView)
+        return;
 
     emuInstance->onKeyRelease(event);
 }
@@ -1088,6 +1150,11 @@ void MainWindow::onAppStateChanged(Qt::ApplicationState state)
     {
         if (pauseOnLostFocus && !pausedManually)
             emuThread->emuUnpause();
+        // Focus the visible page whenever the app becomes active (launch, Cmd-Tab) so the keyboard
+        // works without a priming click.
+        QStackedWidget* cw = (QStackedWidget*)centralWidget();
+        if (cw && cw->currentWidget())
+            cw->currentWidget()->setFocus();
     }
 }
 
@@ -2080,6 +2147,8 @@ void MainWindow::onOpenInputConfig()
 void MainWindow::onInputConfigFinished(int res)
 {
     emuThread->emuUnpause();
+    // HK_OpenSettings may have been rebound in the input config dialog.
+    refreshSettingsShortcut();
 }
 
 void MainWindow::onOpenPluginSettings()
@@ -2390,28 +2459,104 @@ void MainWindow::onTitleUpdate(QString title)
     setWindowTitle(title);
 }
 
-void MainWindow::toggleFullscreen()
+void MainWindow::setFullscreenMode(int mode, int width, int height)
 {
-    if (!isFullScreen())
+    // mode: 0 = fullscreen (exclusive), 1 = borderless windowed, 2 = windowed.
+    // Mirrors the HD Collection launcher's display-mode setting. width/height
+    // (when > 0) size the window in windowed mode, matching the launcher's
+    // configured resolution.
+    bool wasBorderless = (windowFlags() & Qt::FramelessWindowHint);
+
+    if (mode == 2)
     {
-        showFullScreen();
-        if (hasMenu)
-            menuBar()->setFixedHeight(0); // Don't use hide() as menubar actions stop working
-    }
-    else
-    {
+        // -> windowed. Drop the frameless flag first if we were borderless.
+        if (wasBorderless)
+            setWindowFlag(Qt::FramelessWindowHint, false);
         showNormal();
+
+        if (width > 0 && height > 0)
+        {
+            // Size the window to the launcher's resolution, centered on the
+            // screen it currently sits on.
+            QRect avail = screen()->availableGeometry();
+            int x = avail.x() + (avail.width()  - width)  / 2;
+            int y = avail.y() + (avail.height() - height) / 2;
+            setGeometry(x, y, width, height);
+        }
+        else if (wasBorderless && !savedGeometry.isEmpty())
+        {
+            restoreGeometry(savedGeometry);
+        }
+
         if (hasMenu)
         {
             int menuBarHeight = menuBar()->sizeHint().height();
             menuBar()->setFixedHeight(menuBarHeight);
         }
+        fullscreenActive = false;
+        return;
+    }
+
+    // mode 0 or 1: remember the windowed geometry the first time we go fullscreen.
+    if (!fullscreenActive)
+        savedGeometry = saveGeometry();
+
+    if (mode == 1)
+    {
+        // True borderless windowed: a frameless top-level window covering the
+        // screen it currently sits on. This never uses Qt's WindowFullScreen
+        // state, so there is no exclusive-mode switch.
+        //
+        // IMPORTANT: a frameless window whose rect EXACTLY matches the monitor
+        // gets promoted by Windows to "fullscreen optimization" (DirectFlip),
+        // which behaves like exclusive fullscreen and flickers on alt-tab. To
+        // keep it a real, DWM-composited borderless window (no flicker, instant
+        // alt-tab), we make it 1px taller than the screen so its rect is not an
+        // exact monitor match. That extra row sits just off the bottom edge and
+        // is never visible.
+        QRect screenGeo = screen()->geometry();
+        setWindowState(windowState() & ~(Qt::WindowFullScreen | Qt::WindowMaximized));
+        setWindowFlag(Qt::FramelessWindowHint, true);
+        setGeometry(screenGeo.x(), screenGeo.y(), screenGeo.width(), screenGeo.height() + 1);
+        show();
+        raise();
+        activateWindow();
+    }
+    else // mode 0: classic (exclusive) Qt fullscreen
+    {
+        if (wasBorderless)
+            setWindowFlag(Qt::FramelessWindowHint, false);
+        showFullScreen();
+    }
+
+    if (hasMenu)
+        menuBar()->setFixedHeight(0); // Don't use hide() as menubar actions stop working
+
+    fullscreenActive = true;
+}
+
+void MainWindow::toggleFullscreen()
+{
+    if (fullscreenActive)
+    {
+        setFullscreenMode(2); // back to windowed
+    }
+    else
+    {
+        // "FullscreenBorderless" (default on) decides the flavour used by the
+        // fullscreen hotkey: borderless windowed (1) vs classic Qt fullscreen (0).
+        setFullscreenMode(windowCfg.GetBool("FullscreenBorderless") ? 1 : 0);
     }
 }
 
 void MainWindow::onFullscreenToggled()
 {
     toggleFullscreen();
+}
+
+void MainWindow::onSetDisplayMode(int mode, int width, int height)
+{
+    setFullscreenMode(mode, width, height);
 }
 
 void MainWindow::onScreenEmphasisToggled()
@@ -2434,6 +2579,84 @@ void MainWindow::onScreenEmphasisToggled()
     actScreenSizing[currentSizing]->setChecked(true);
 
     emit screenLayoutChange();
+}
+
+// Single entry point for the Game Settings menu action and its keyboard shortcut. Toggles the
+// overlay (the same key/menu closes it); opening while a game runs goes through EmuThread so the
+// same pause bookkeeping as the HK_OpenSettings hotkey runs.
+void MainWindow::onShowGameSettings()
+{
+    // only a running game whose plugin has settings of its own (melonMix's Kingdom
+    // Hearts ones) has them; for any other game, this does nothing
+    Plugins::Plugin* plugin = emuInstance->plugin;
+    if (!emuThread->emuIsActive() || plugin == nullptr || plugin->isStock() || !plugin->isReady() ||
+        !plugin->shouldOpenKHExtendedSettings())
+        return;
+
+    QStackedWidget* cw = (QStackedWidget*)centralWidget();
+    if (settingsView && cw->currentWidget() == settingsView) { return; }
+
+    // If this is removed, you will only be able to close the game settings using Esc as a shortcut once
+    actGameSettings->setShortcut(QKeySequence());
+
+    emuThread->requestOpenSettings();
+}
+
+// Keep the Game Settings menu shortcut in sync with the configurable HK_OpenSettings binding.
+void MainWindow::refreshSettingsShortcut()
+{
+    if (actGameSettings)
+    {
+        if (emuInstance->plugin != nullptr && emuInstance->plugin->isReady())
+        {
+            int openSettingsIndex = emuInstance->plugin->customKeyIndexByName("HK_OpenSettings");
+            if (openSettingsIndex != -1)
+            {
+                actGameSettings->setShortcut(QKeySequence(emuInstance->getPluginKey(openSettingsIndex)));
+            }
+        }
+    }
+}
+
+void MainWindow::onOpenSettingsOverlay()
+{
+    if (!settingsView)
+    {
+        createSettingsView();
+        connect(settingsView, SIGNAL(settingsClosed()), this, SLOT(onSettingsClosed()));
+        connect(settingsView, SIGNAL(quitGameConfirmed()), this, SLOT(onQuitGameConfirmed()));
+    }
+
+    QStackedWidget* cw = (QStackedWidget*)centralWidget();
+    if (cw->currentWidget() == settingsView) return;
+    emuInstance->settingsViewOpen = true;
+    m_previousWidget = cw->currentWidget();
+    cw->setCurrentWidget(settingsView);
+    settingsView->resetToFirstScreen();
+    // Grab keyboard focus so the overlay is navigable immediately (no extra click). The prior
+    // page is the native GL panel; if the first keypress is ever dropped, defer this one event
+    // loop turn via QTimer::singleShot(0, ...).
+    settingsView->setFocus();
+}
+
+void MainWindow::onSettingsClosed()
+{
+    QStackedWidget* cw = (QStackedWidget*)centralWidget();
+    emuInstance->settingsViewOpen = false;
+    if (m_previousWidget)
+    {
+        cw->setCurrentWidget(m_previousWidget);
+        // Return keyboard focus to the restored page (game panel or cutscene view); both bubble
+        // key events up to MainWindow::keyPressEvent.
+        m_previousWidget->setFocus();
+    }
+    // A rebind made in the overlay's Keyboard screen may have changed HK_OpenSettings.
+    refreshSettingsShortcut();
+}
+
+void MainWindow::onQuitGameConfirmed()
+{
+    onQuit();
 }
 
 void MainWindow::onEmuStart()
@@ -2459,6 +2682,16 @@ void MainWindow::onEmuStart()
     actPowerManagement->setEnabled(true);
 
     actTitleManager->setEnabled(false);
+
+    // A ROM was opened while the settings overlay is up: keep the overlay shown but refresh it for
+    // the new game. resetToFirstScreen() also avoids indexing a stale (longer) row position into a
+    // now-shorter rowsFor() list. Abandon any cutscene captured at overlay-open and point the
+    // restore target at the game panel so closing lands on the freshly-loaded game.
+    if (emuInstance->settingsViewOpen && settingsView)
+    {
+        settingsView->resetToFirstScreen();
+        m_previousWidget = panel;
+    }
 }
 
 void MainWindow::onEmuStop()
@@ -2495,6 +2728,45 @@ void MainWindow::onEmuReset()
     if (!hasMenu) return;
 
     actUndoStateLoad->setEnabled(false);
+}
+
+void MainWindow::refreshGamePauseMenuContent()
+{
+    if (!panel || !emuInstance) return;
+
+    panel->setPauseMenuTitle(QString::fromStdString(emuInstance->plugin->pauseMenuTitle()));
+    panel->setPauseMenuSubtitle(QString::fromStdString(emuInstance->plugin->gamePauseMenuSubtitle()));
+    panel->setPauseMenuButtonLabels(toQStringList(emuInstance->plugin->gamePauseMenuButtonLabels()));
+    panel->setPauseMenuSelection(emuInstance->plugin->GamePauseMenuSelection());
+}
+
+void MainWindow::onShowGamePauseMenu()
+{
+    if (!panel || !emuInstance) return;
+
+    refreshGamePauseMenuContent();
+    panel->setPauseMenuSizeModifier(emuInstance->plugin->getHudScale()/8.0);
+    panel->setPauseMenuDarkenBackground(emuInstance->plugin->gamePauseMenuDarkensBackground());
+    panel->setPauseMenuVisible(true);
+}
+
+void MainWindow::onHideGamePauseMenu()
+{
+    if (!panel) return;
+
+    panel->setPauseMenuVisible(false);
+}
+
+void MainWindow::onUpdateGamePauseMenu(int selection)
+{
+    if (!panel) return;
+
+    panel->setPauseMenuSelection(selection);
+}
+
+void MainWindow::onRefreshGamePauseMenuContent()
+{
+    refreshGamePauseMenuContent();
 }
 
 void MainWindow::onUpdatePluginSettings()
@@ -2585,3 +2857,17 @@ void MainWindow::onUpdateVideoSettings(bool glchange)
         emuThread->emuUnpause();
     }
 }
+
+
+void MainWindow::onOpenFilesystemMenu()
+{
+    emuThread->emuPause();
+    FileSystemDialog* dlg = FileSystemDialog::openDlg(this);
+    connect(dlg, &FileSystemDialog::finished, this, &MainWindow::onFilesystemMenuFinished);
+}
+
+void MainWindow::onFilesystemMenuFinished(int res)
+{
+    emuThread->emuUnpause();
+}
+

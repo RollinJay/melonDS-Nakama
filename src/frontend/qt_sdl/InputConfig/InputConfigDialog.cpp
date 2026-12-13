@@ -106,6 +106,7 @@ InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new 
         ui->cbxJoystick->addItem("(no joysticks available)");
         ui->cbxJoystick->setEnabled(false);
     }
+    ui->cbxJoystick->blockSignals(false);
 
     setupKeypadPage();
     setupAddonsPage();
@@ -120,7 +121,10 @@ InputConfigDialog::InputConfigDialog(QWidget* parent) : QDialog(parent), ui(new 
         std::string root = emuInstance->plugin->tomlUniqueIdentifier();
         auto& globalCfg = emuInstance->getGlobalConfig();
         enableAutomaticJoystickMappingForGame = !globalCfg.GetBool(root + ".DisableAutomaticJoystickMapping");
+        originalJoystickDefaultsApplied = globalCfg.GetBool(root + ".JoystickDefaultsApplied");
+        ui->cbAutoMapJoysticksForGame->blockSignals(true);
         ui->cbAutoMapJoysticksForGame->setChecked(enableAutomaticJoystickMappingForGame);
+        ui->cbAutoMapJoysticksForGame->blockSignals(false);
     }
 
     int inst = emuInstance->getInstanceID();
@@ -296,6 +300,15 @@ void InputConfigDialog::on_InputConfigDialog_accepted()
         joycfg.SetInt(btn, touchScreenJoyMap[i]);
     }
 
+    // a controller button changed by hand: the plugin no longer maps them for this game
+    if (joystickBindingModified && !plugin->isStock() && ui->cbAutoMapJoysticksForGame->isChecked())
+    {
+        std::string root = plugin->tomlUniqueIdentifier();
+        auto& globalCfg = emuInstance->getGlobalConfig();
+        globalCfg.SetBool(root + ".DisableAutomaticJoystickMapping", true);
+        globalCfg.SetBool(root + ".JoystickDefaultsApplied", false);
+    }
+
     instcfg.SetInt("JoystickID", joystickID);
     Config::Save();
 
@@ -312,6 +325,7 @@ void InputConfigDialog::on_InputConfigDialog_rejected()
         std::string root = plugin->tomlUniqueIdentifier();
         auto& globalCfg = emuInstance->getGlobalConfig();
         globalCfg.SetBool(root + ".DisableAutomaticJoystickMapping", !enableAutomaticJoystickMappingForGame);
+        globalCfg.SetBool(root + ".JoystickDefaultsApplied", originalJoystickDefaultsApplied);
     }
 
     Config::Table& instcfg = emuInstance->getLocalConfig();
@@ -332,7 +346,6 @@ void InputConfigDialog::on_btnJoyMapSwitch_clicked()
 
 void InputConfigDialog::on_cbxJoystick_currentIndexChanged(int id)
 {
-    // prevent a spurious change
     if (ui->cbxJoystick->count() < 2) return;
 
     joystickID = id;
@@ -356,6 +369,8 @@ void InputConfigDialog::on_cbAutoMapJoysticksForGame_stateChanged(int state)
         std::string root = plugin->tomlUniqueIdentifier();
         auto& globalCfg = emuInstance->getGlobalConfig();
         globalCfg.SetBool(root + ".DisableAutomaticJoystickMapping", state == 0);
+        if (state != 0)
+            globalCfg.SetBool(root + ".JoystickDefaultsApplied", false);
     }
 }
 
@@ -364,7 +379,23 @@ SDL_Joystick* InputConfigDialog::getJoystick()
     return emuInstance->getJoystick();
 }
 
+SDL_GameController* InputConfigDialog::getController()
+{
+    return emuInstance->getController();
+}
+
 std::shared_ptr<SDL_mutex> InputConfigDialog::getJoyMutex()
 {
     return emuInstance->getJoyMutex();
+}
+
+const melonDS::u8* InputConfigDialog::pollAndGetHidReport()
+{
+    emuInstance->pollHidReport();
+    return emuInstance->getHidReport();
+}
+
+void InputConfigDialog::notifyJoystickBindingChanged()
+{
+    joystickBindingModified = true;
 }

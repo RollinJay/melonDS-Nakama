@@ -21,14 +21,17 @@ public:
     static u32 euGamecode;
     static u32 jpGamecode;
     static bool isCart(u32 gameCode) {return gameCode == usGamecode || gameCode == euGamecode || gameCode == jpGamecode;};
+    bool supportsKHExtendedSettings() const override { return true; }
+    bool supportsDisableHisMemories() const override { return true; }
+    bool shouldOpenKHExtendedSettings() override;
+    void applyGameSettingsKeepAliveToInputMask(u32* InputMask) override;
     bool isUsaCart()    { return GameCode == usGamecode; };
     bool isEuropeCart() { return GameCode == euGamecode; };
     bool isJapanCart()  { return GameCode == jpGamecode; };
     bool isJapanCartRev1() { return GameCode == jpGamecode && nds != nullptr && nds->GetNDSCart() != nullptr && nds->GetNDSCart()->GetROM()[0x1E] == 1; };
 
-    void loadLocalization();
     std::string saveFilePath();
-    bool shouldStartInFullscreen() override;
+    StartupWindowConfig startupWindowConfig() override;
     void onLoadROM() override;
     void onLoadState() override;
 
@@ -43,6 +46,9 @@ public:
     void renderer_afterBuildingShapes() override;
     int renderer_gameSceneState() override;
     int renderer_brightnessMode() override;
+    ThemeColor defaultThemeColor() override { return {192, 56, 14}; }
+
+    bool shouldPreserveDsTopScreenWhileOnDualScreenModeForGameScene();
 
     void applyHotkeyToInputMaskOrTouchControls(u32* InputMask, u16* touchX, u16* touchY, bool* isTouching, u32* HotkeyMask, u32* HotkeyPress) override;
     void applyAddonKeysToInputMaskOrTouchControls(u32* InputMask, u16* touchX, u16* touchY, bool* isTouching, u32* HotkeyMask, u32* HotkeyPress) override;
@@ -55,7 +61,15 @@ public:
     void applyTouchKeyMaskToTouchControls(u16* touchX, u16* touchY, bool* isTouching, u32 TouchKeyMask) override;
 
     std::string replacementCutsceneFilePath(CutsceneEntry* cutscene) override;
-    std::string localizationFilePath(std::string language) override;
+    std::string replacementCutsceneSubtitlesFilePath(CutsceneEntry* cutscene) override;
+    int cutsceneMenuLanguage() override;
+    std::vector<std::string> gamePauseMenuButtonLabels() override;
+    std::string gamePauseMenuSubtitle() override;
+    bool gamePauseMenuDarkensBackground() override { return false; }
+    void onGamePauseMenuConfirmPressed() override;
+    void onGamePauseMenuCancelPressed() override;
+    void onGamePauseMenuOverlayHidden() override;
+    std::string localizationFilePath(std::string language, bool emptyIfFileNotFound) override;
     std::filesystem::path patchReplacementCutsceneIfNeeded(CutsceneEntry* cutscene, std::filesystem::path folderPath);
     bool isUnskippableMobiCutscene(CutsceneEntry* cutscene) override;
 
@@ -72,10 +86,6 @@ public:
     ) override
     {
         _superLoadConfigs(getBoolConfig, getIntConfig, getStringConfig);
-
-        std::string root = tomlUniqueIdentifier();
-
-        TextLanguage = getStringConfig(root + ".Language");
     }
     void overrideConfigs(
         std::function<void(std::string, bool)> setBoolConfig,
@@ -84,9 +94,14 @@ public:
     ) override;
 
     void overrideJoystickMappings(std::function<void(std::string, int)> setIntConfig) override;
+    void applyRecommendedJoystickMappings(std::function<void(std::string, int)> setIntConfig) override;
 private:
     bool PausedInGame = false;
     bool isCharacterControllable = false;
+
+    bool _ConfirmingWithdraw = false;
+    bool isWithdrawPauseScreenType();
+    void cancelWithdrawConfirmation();
 
     bool IsBottomScreen2DTextureBlack;
     bool IsTopScreen2DTextureBlack;
@@ -100,6 +115,7 @@ private:
     bool ShowMissionInfo;
     bool HideAllHUD;
 
+    u32 settingsOverlayKeepAliveTimer = 0;
     int fullscreenMapTransitionStep = 0;
 
     std::map<u32, GLuint[5]> CompGpu3DLoc{};
@@ -130,19 +146,25 @@ private:
     bool SwitchTargetPressOnHold = false;
 
     std::array<CutsceneEntry, 46> Cutscenes;
+    std::array<CutsceneEntry, 103> Dialogues;
     u32 cutscenesAddressOffset = 0;
-
-    std::string TextLanguage = "";
+    u32 _lastUnknownInEngineCutsceneAddress = 0;
 
     int detectGameScene() override;
 
-    u32 getMobiCutsceneAddress(CutsceneEntry* entry);
+    u32 getCutsceneAddress(CutsceneEntry* entry);
     CutsceneEntry* getMobiCutsceneByAddress(u32 cutsceneAddressValue) override;
+    CutsceneEntry* getInEngineCutsceneById(u32 cutsceneAddressValue) override;
     u32 detectTopScreenMobiCutsceneAddress() override;
+    u32 detectTopScreenInEngineCutsceneId() override;
     u32 detectBottomScreenMobiCutsceneAddress() override;
+    bool isMobiCutsceneGameScene() override;
+    bool isInEngineCutsceneGameScene() override;
     bool isCutsceneGameScene() override;
     bool didMobiCutsceneEnded() override;
+    bool didInEngineCutsceneEnded() override;
     bool canReturnToGameAfterReplacementCutscene() override;
+    bool isPauseMenuGameScene() override;
 
     // Music replacement system
     std::array<BgmEntry, 38> BgmEntries;

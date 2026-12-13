@@ -15,6 +15,9 @@
 
 #define getPixel(buffer, x, y, layer) ((u32*)buffer)[(256*3 + 1)*(y) + (x) + 256*(layer)]
 
+#define DIALOG_SKIP_START_FRAMES_COUNT 40
+#define DIALOG_SKIP_INTERVAL_FRAMES_COUNT 40
+
 #define CUTSCENE_SKIP_START_FRAMES_COUNT 40
 #define CUTSCENE_SKIP_INTERVAL_FRAMES_COUNT 40
 
@@ -30,7 +33,11 @@
 
 #include "../OpenGLSupport.h"
 
+#include "./PluginLanguage.h"
+#include "./PluginMenuStrings.h"
 #include "./PluginShapes.h"
+
+#include "localization/handler.h"
 
 namespace Plugins
 {
@@ -39,11 +46,16 @@ using namespace melonDS;
 struct CutsceneEntry
 {
     char DsName[12];
-    char MmName[12];
+    char MmName[15];
     char Name[40];
-    int usAddress;
-    int euAddress;
-    int jpAddress;
+    u32 usAddress;
+    u32 euAddress;
+    u32 jpAddress;
+    int postVideoFrameCount;
+
+    // 1 -> Is Mobi cutscene
+    // 4 -> Requires double Start to skip
+    // 8 -> Requires smashing A to skip
     int dsScreensState;
 };
 
@@ -53,6 +65,18 @@ struct BgmEntry
     u8 loadingTableId = 0;
     char DsName[16];
     char Name[40];
+};
+
+// TODO: KH Marked for refactor
+//   Details: an enum must be introduced to deal with `mode`, and the excess of comments must be removed
+// Display mode + window size the HD Collection launcher requests at game start.
+// mode: -1 = leave as-is; 0 = fullscreen, 1 = borderless, 2 = windowed.
+// width/height: 0 = unset (keep the current/previous window size).
+struct StartupWindowConfig
+{
+    int mode = -1;
+    int width = 0;
+    int height = 0;
 };
 
 enum EMidiState : u8 {
@@ -96,7 +120,9 @@ struct TextureEntry
 };
 
 
-class Plugin
+struct ThemeColor { u8 r, g, b; };
+
+class Plugin : public LocalizationHandler
 {
 protected:
     melonDS::NDS* nds = nullptr;
@@ -140,6 +166,8 @@ public:
     virtual void onLoadROM();
     virtual void onLoadState();
 
+    virtual void loadLocalization();
+
     std::filesystem::path _AssetsFolderPath;
     virtual std::string gameFolderName() {return std::to_string(GameCode);}
     std::filesystem::path gameAssetsFolderPath();
@@ -166,13 +194,30 @@ public:
     virtual void renderer_afterBuildingShapes() { };
     virtual int renderer_gameSceneState() { return 0; };
     virtual int renderer_brightnessMode() { return brightnessMode_Default; };
+    virtual ThemeColor defaultThemeColor() { return {60, 60, 60}; };
 
     bool togglePause();
 
     std::vector<const char*> customKeyMappingNames = {};
     std::vector<const char*> customKeyMappingLabels = {};
+    int customKeyIndexByName(const char* expectedName) {
+        for (int i = 0; i < customKeyMappingNames.size(); i++)
+        {
+            const char* name = customKeyMappingNames[i];
+            if (std::strcmp(name, expectedName) == 0)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
 
     bool _superApplyHotkeyToInputMask(u32* InputMask, u32* HotkeyMask, u32* HotkeyPress);
+    // Lets the Skip/Continue menu be navigated with the d-pad, which games map to
+    // "command menu" addon keys (a different path than InputMask). Returns true
+    // when the menu is open, so the caller should consume these keys and skip its
+    // own addon handling. upBit/downBit are the addon-key indices for up/down.
+    bool _superApplyAddonKeysToCutsceneMenu(u32* AddonMask, u32* AddonPress, int upBit, int downBit);
     virtual void applyHotkeyToInputMaskOrTouchControls(u32* InputMask, u16* touchX, u16* touchY, bool* isTouching, u32* HotkeyMask, u32* HotkeyPress);
     virtual void applyAddonKeysToInputMaskOrTouchControls(u32* InputMask, u16* touchX, u16* touchY, bool* isTouching, u32* AddonMask, u32* AddonPress) {};
 
@@ -184,11 +229,18 @@ public:
     bool shouldExportTextures() {
         return ExportTextures;
     }
-    virtual bool shouldStartInFullscreen() {
-        return FullscreenOnStartup;
+    // Desired display mode at game start, matching the HD Collection launcher's
+    // display-mode setting: 0 = fullscreen (exclusive), 1 = borderless windowed,
+    // 2 = windowed, -1 = no preference (leave the emulator window as-is).
+    // Display mode + window size the launcher requests at game start. Returns a
+    // single struct so the override reads KingdomHeartsHDCollection::config()
+    // only once (it isn't cached, and this is only used once, at game start).
+    virtual StartupWindowConfig startupWindowConfig() {
+        return { FullscreenOnStartup ? 1 : -1, 0, 0 };
     }
 
-    virtual std::string localizationFilePath(std::string language) {return "";}
+    virtual std::string localizationFilePath(std::string language, bool emptyIfFileNotFound);
+    std::string getLocalizationFilePath(std::string language) override { return localizationFilePath(language, false); }
 
     virtual std::string textureIndexFilePath();
     virtual std::map<std::string, TextureEntry>& getTexturesIndex();
@@ -201,38 +253,74 @@ public:
     virtual std::string tmpTextureFilePath(std::string texture);
 
     virtual std::string replacementCutsceneFilePath(CutsceneEntry* cutscene) {return "";}
+    virtual std::string replacementCutsceneSubtitlesFilePath(CutsceneEntry* cutscene) {return "";}
+    virtual int cutsceneMenuLanguage() { return 1; }
 
-    bool ShouldTerminateIngameCutscene();
-    bool StoppedIngameCutscene();
-    bool ShouldStartReplacementCutscene();
-    bool StartedReplacementCutscene();
-    bool RunningReplacementCutscene();
-    bool ShouldPauseReplacementCutscene();
-    bool ShouldUnpauseReplacementCutscene();
-    bool ShouldStopReplacementCutscene();
-    bool ShouldReturnToGameAfterCutscene();
-    bool ShouldUnmuteAfterCutscene();
+    virtual std::string pauseMenuTitle();
+    virtual std::vector<std::string> cutsceneMenuButtonLabels();
+    virtual std::string gamePauseMenuSubtitle() { return ""; }
+    virtual std::vector<std::string> gamePauseMenuButtonLabels() { return cutsceneMenuButtonLabels(); }
+    virtual bool gamePauseMenuDarkensBackground() { return true; }
+
+    int GameLanguageIndex = 0;
+    Plugins::Language GameLanguage = Plugins::languages[0];
+
+    bool IsIngamePrerenderedCutsceneRunning() {return _IsMobiCutsceneRunning || _IsInEngineCutsceneRunning;}
+    bool IsReplacementCutsceneRunning();
     CutsceneEntry* CurrentCutscene();
 
+    inline int CutsceneSkipMenuSelection() { return _CutsceneSkipMenuSelection; }
+    inline int GamePauseMenuSelection() { return _GamePauseMenuSelection; }
+
+    // One-shot sound request for the cutscene pause menu.
+    // 1 = enter, 2 = move (up/down), 3 = continue, 4 = select; 0 = none.
+    inline int CutsceneMenuSoundToPlay() { int v = _CutsceneMenuSoundRequest; _CutsceneMenuSoundRequest = 0; return v; }
+
     virtual CutsceneEntry* getMobiCutsceneByAddress(u32 cutsceneAddressValue) {return nullptr;}
+    virtual CutsceneEntry* getInEngineCutsceneById(u32 cutsceneAddressValue) {return nullptr;}
     virtual u32 detectTopScreenMobiCutsceneAddress() {return 0;};
+    virtual u32 detectTopScreenInEngineCutsceneId() {return 0;};
     virtual u32 detectBottomScreenMobiCutsceneAddress() {return 0;};
-    CutsceneEntry* detectTopScreenMobiCutscene();
-    CutsceneEntry* detectBottomScreenMobiCutscene();
+    CutsceneEntry* detectTopScreenCutscene();
+    CutsceneEntry* detectBottomScreenCutscene();
     CutsceneEntry* detectCutscene();
+    virtual bool isMobiCutsceneGameScene() {return false;};
+    virtual bool isInEngineCutsceneGameScene() {return false;};
     virtual bool isCutsceneGameScene() {return false;};
     virtual bool didMobiCutsceneEnded() {return !isCutsceneGameScene();};
+    virtual bool didInEngineCutsceneEnded() {return !isCutsceneGameScene();};
     virtual bool canReturnToGameAfterReplacementCutscene() {return true;};
 
     void refreshCutscene();
 
     virtual bool isUnskippableMobiCutscene(CutsceneEntry* cutscene) {return false;}
 
-    void onIngameCutsceneIdentified(CutsceneEntry* cutscene);
-    void onTerminateIngameCutscene();
-    void onReplacementCutsceneStarted();
-    void onReplacementCutsceneEnd();
-    void onReturnToGameAfterCutscene();
+    virtual bool isPauseMenuGameScene() {return false;}
+    virtual void onGamePauseMenuConfirmPressed() {}
+    virtual void onGamePauseMenuCancelPressed() {}
+    virtual void onGamePauseMenuOverlayHidden() {}
+
+    void pauseReplacementCutsceneThroughPauseMenu();
+    void resumeReplacementCutsceneThroughPauseMenu();
+    void skipIngamePrerenderedCutsceneThroughPauseMenu();
+    void stopReplacementCutsceneAndResumeGameAfterSkippingIngamePrerenderedCutscene();
+    void skipIngamePrerenderedCutsceneAfterReplacementCutsceneFinishesNaturally();
+    void resumeIngamePrerenderedCutsceneAfterReplacementCutsceneFailedToPlay(std::string error);
+
+    std::function<void(std::string, std::string)> startReplacementCutscene = nullptr;
+    std::function<void(int)> showCutscenePauseMenuOverlay = nullptr;
+    std::function<void(int)> updateCutscenePauseMenuOverlaySelection = nullptr;
+    std::function<void()> hideCutscenePauseMenuOverlay = nullptr;
+    std::function<void()> stopReplacementCutsceneAndResumeEmulator = nullptr;
+    std::function<void()> resumeHiddenEmulatorAfterReplacementCutsceneStopped = nullptr;
+    std::function<void()> pauseEmulatorAfterIngamePrerenderedCutsceneEndedBeforeReplacementCutscene = nullptr;
+    std::function<void()> resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded = nullptr;
+    std::function<void(std::string)> postMessageToOsd = nullptr;
+
+    std::function<void()> showGamePauseMenuOverlay = nullptr;
+    std::function<void()> hideGamePauseMenuOverlay = nullptr;
+    std::function<void(int)> updateGamePauseMenuOverlaySelection = nullptr;
+    std::function<void()> refreshGamePauseMenuOverlayContent = nullptr;
 
     inline bool shouldStartBackgroundMusic() { return checkAndResetBool(_ShouldStartReplacementBgmMusic); }
     inline bool shouldStopBackgroundMusic() { return checkAndResetBool(_ShouldStopReplacementBgmMusic); }
@@ -316,6 +404,7 @@ public:
     virtual int detectGameScene() {return -1;}
     bool setGameScene(int newGameScene);
     bool refreshGameScene();
+    void refreshGamePauseMenuOverlay();
 
     virtual u32 getAspectRatioAddress() {return 0;}
     virtual void setAspectRatio(float aspectRatio);
@@ -341,6 +430,18 @@ public:
         std::function<void(std::string, int)> setIntConfig
     ) {}
 
+    virtual void applyRecommendedJoystickMappings(
+        std::function<void(std::string, int)> setIntConfig
+    ) {}
+
+    virtual bool supportsKHExtendedSettings() const { return false; }
+    virtual bool supportsDisableHisMemories() const { return false; }
+    virtual bool shouldOpenKHExtendedSettings() { return false; }
+    virtual void applyGameSettingsKeepAliveToInputMask(u32* InputMask) { }
+
+    float getHudScale() const {
+        return (((float)UIScale) - 4) / 2 + 4;
+    }
     virtual void hudToggle() {}
 
     void replacementTexturesToggle() {
@@ -385,11 +486,16 @@ protected:
     bool EnhancedGraphics = true;
     bool SingleScreenMode = true;
     bool AutomaticallyMapJoysticks = false;
+    bool JoystickDefaultsApplied = false;
     bool DisableReplacementTextures = false;
     bool FastForwardLoadingScreens = false;
     bool DaysDisableHisMemories = false;
     bool ExportTextures = false;
     bool FullscreenOnStartup = false;
+    bool SyncSettingsWithHDCollection = true;
+    bool HDCutscenesEnabled = true;
+    bool SubtitlesEnabled = true;
+    int JoystickConfirmIndex = 0;
     std::string SelectedAudioPack = "";
 
     bool _LastTouchScreenMovementWasByPlugin = false;
@@ -403,25 +509,32 @@ protected:
         hasTexturesFolder = -1;
     }
 
+    int _APressCount = 0;
     int _StartPressCount = 0;
-    int _ReplayLimitCount = 0;
-    bool _CanSkipHdCutscene = false;
+    int _PlayFrameLimitCount = 0;
+    int _ReplayFrameLimitCount = 0;
+    int _PostVideoFrameCount = 0;
     bool _SkipDsCutscene = false;
     bool _IsUnskippableCutscene = false;
-    bool _ShouldTerminateIngameCutscene = false;
-    bool _StoppedIngameCutscene = false;
-    bool _ShouldStartReplacementCutscene = false;
-    bool _StartedReplacementCutscene = false;
-    bool _RunningReplacementCutscene = false;
-    bool _PausedReplacementCutscene = false;
-    bool _ShouldPauseReplacementCutscene = false;
-    bool _ShouldUnpauseReplacementCutscene = false;
-    bool _ShouldStopReplacementCutscene = false;
-    bool _ShouldReturnToGameAfterCutscene = false;
-    bool _ShouldUnmuteAfterCutscene = false;
-    bool _ShouldHideScreenForTransitions = false;
-    CutsceneEntry* _CurrentCutscene = nullptr;
-    CutsceneEntry* _NextCutscene = nullptr;
+    bool _IsMobiCutsceneRunning = false;
+    bool _IsInEngineCutsceneRunning = false;
+    bool _IsReplacementCutsceneRunning = false;
+    bool _IsIngameOrReplacementCutsceneRunning = false;
+    bool _DidReplacementCutsceneFailedToPlay = false;
+    bool _ReplacementCutsceneIsPaused = false;
+
+    bool _ShowingCutsceneSkipMenu = false;
+    int _CutsceneSkipMenuSelection = 0; // 0 = Continue, 1 = Skip
+    u32 _LastCutsceneMenuButtons = 0; // held-button snapshot for rising-edge detection
+    int _CutsceneMenuSoundRequest = 0; // 1=enter, 2=move, 3=continue, 4=select; 0=none
+
+    bool _ShowingGamePauseMenuOverlay = false;
+    int _GamePauseMenuSelection = 0; // 0 = Continue, 1 = Skip
+    u32 _LastGamePauseMenuButtons = 0; // held-button snapshot for rising-edge detection
+
+    int _CurrentCutsceneIndex = 0;
+    std::vector<CutsceneEntry*> _CutscenesQueue = {};
+    std::vector<CutsceneEntry*> _CutscenesBlacklist = {};
     CutsceneEntry* _LastCutscene = nullptr;
 
 

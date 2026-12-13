@@ -1,5 +1,7 @@
 #include "PluginKingdomHeartsDays.h"
 #include "KingdomHeartsHDCollection.h"
+#include "localization/strings.h"
+#include "localization/rompatcher.h"
 #include <cmath>
 
 namespace Plugins
@@ -79,15 +81,25 @@ u32 PluginKingdomHeartsDays::jpGamecode = 1246186329;
 #define PAUSE_SCREEN_VALUE_TRUE_PAUSE 0x01
 #define PAUSE_SCREEN_VALUE_FAKE_PAUSE 0x02 // mission mode; game isn't paused, but pause view is shown
 
-#define DEATH_SCREEN_ADDRESS_US      0x0204bd84
-#define DEATH_SCREEN_ADDRESS_EU      0x0204bda4
-#define DEATH_SCREEN_ADDRESS_JP      0x0204c1e4
-#define DEATH_SCREEN_ADDRESS_JP_REV1 0x0204c60c
+#define PAUSE_SCREEN_TYPE_ADDRESS_US      0x0204bd84
+#define PAUSE_SCREEN_TYPE_ADDRESS_EU      0x0204bda4
+#define PAUSE_SCREEN_TYPE_ADDRESS_JP      0x0204c1e4
+#define PAUSE_SCREEN_TYPE_ADDRESS_JP_REV1 0x0204c60c
 
-#define DEATH_SCREEN_VALUE_US      0x80
-#define DEATH_SCREEN_VALUE_EU      0x80
-#define DEATH_SCREEN_VALUE_JP      0x80
-#define DEATH_SCREEN_VALUE_JP_REV1 0x00
+#define PAUSE_SCREEN_WITH_WITHDRAW_VALUE_US      0x02
+#define PAUSE_SCREEN_WITH_WITHDRAW_VALUE_EU      0x02
+#define PAUSE_SCREEN_WITH_WITHDRAW_VALUE_JP      0x02
+#define PAUSE_SCREEN_WITH_WITHDRAW_VALUE_JP_REV1 0x00 // TODO: KH ?
+
+#define PAUSE_SCREEN_WITH_SKIP_VALUE_US      0x04
+#define PAUSE_SCREEN_WITH_SKIP_VALUE_EU      0x04
+#define PAUSE_SCREEN_WITH_SKIP_VALUE_JP      0x04
+#define PAUSE_SCREEN_WITH_SKIP_VALUE_JP_REV1 0x00 // TODO: KH ?
+
+#define PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_US      0x80
+#define PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_EU      0x80
+#define PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_JP      0x80
+#define PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_JP_REV1 0x00 // TODO: KH ?
 
 // 0x60 => The End
 #define THE_END_SCREEN_ADDRESS_US      0x0204becd
@@ -181,6 +193,14 @@ u32 PluginKingdomHeartsDays::jpGamecode = 1246186329;
 #define IS_DIALOG_VISIBLE_VALUE_EU      0x7a2e // TODO: KH Unconfirmed
 #define IS_DIALOG_VISIBLE_VALUE_JP      0x7a2e // TODO: KH Unconfirmed
 #define IS_DIALOG_VISIBLE_VALUE_JP_REV1 0x7a2e // TODO: KH Unconfirmed
+// PRINT_AS_32_BIT_HEX(0x02193600); // 0x021e2560 / 0x02270b80 /*/ 0x02272960 / 0x02280260
+// PRINT_AS_32_BIT_HEX(0x02193630); // 0x021dc7c0 / 0x022706e0 /*/ 0x0226aa00 / 0x0226bb20
+// PRINT_AS_32_BIT_HEX(0x02193660); // 0x021d7940 / 0x022672e0 /*/ 0x02263160 / 0x02266ae0
+// PRINT_AS_32_BIT_HEX(0x02193664); // 0x8ed1d22a / 0x8e475c24 /*/ 0x8e46e809 / 0x8e46f41c
+#define IN_ENGINE_CUTSCENE_ADDRESS_US      0x02193664
+#define IN_ENGINE_CUTSCENE_ADDRESS_EU      0x02193664 // TODO: KH Wrong
+#define IN_ENGINE_CUTSCENE_ADDRESS_JP      0x02193664 // TODO: KH Wrong
+#define IN_ENGINE_CUTSCENE_ADDRESS_JP_REV1 0x02193664 // TODO: KH Wrong
 
 #define INGAME_MENU_CONTROL_SETTING_ADDRESS_US      0x02194CC3
 #define INGAME_MENU_CONTROL_SETTING_ADDRESS_EU      0x02195AA3
@@ -281,7 +301,8 @@ enum
     HK_CommandMenuDown,
     HK_HUDToggle,
     HK_FullscreenMapToggle,
-    HK_ReplacementTexturesToggle
+    HK_ReplacementTexturesToggle,
+    HK_OpenSettings
 };
 
 
@@ -307,7 +328,8 @@ PluginKingdomHeartsDays::PluginKingdomHeartsDays(u32 gameCode)
         "HK_CommandMenuDown",
         "HK_HUDToggle",
         "HK_FullscreenMapToggle",
-        "HK_ReplacementTexturesToggle"
+        "HK_ReplacementTexturesToggle",
+        "HK_OpenSettings"
     };
     customKeyMappingLabels = {
         "Attack / Interact",
@@ -322,56 +344,164 @@ PluginKingdomHeartsDays::PluginKingdomHeartsDays(u32 gameCode)
         "Command Menu - Down",
         "HUD Toggle",
         "Fullscreen Map Toggle",
-        "Toggle Replacement Textures"
+        "Toggle Replacement Textures",
+        "Open Settings"
     };
 
     Cutscenes = std::array<Plugins::CutsceneEntry, 46> {{
-        {"802",    "802_mm", "802_opening",                       0x088b2e00, 0x08b3d400, 0x0876e800, 0},
-        {"803",    "803",    "803_meet_xion",                     0x0987ec00, 0x09b09200, 0x097c8800, 0},
-        {"804",    "804",    "804_roxas_recusant_sigil",          0x09ae9400, 0x09d73a00, 0x09a4e000, 0},
-        {"805",    "805",    "805_the_dark_margin",               0x09b80600, 0x09e0ac00, 0x09aeb200, 0},
-        {"806",    "806",    "806_sora_entering_pod",             0x09e83800, 0x0a10de00, 0x09e0ba00, 0},
-        {"808",    "808",    "808_sunset_memory",                 0x09f24c00, 0x0a1af200, 0x09eb2e00, 0},
-        {"809",    "809",    "809_xions_defeat",                  0x09f79400, 0x0a203a00, 0x09f0ac00, 0},
-        {"810",    "810",    "810_the_main_in_black_reflects",    0x09ff8000, 0x0a282600, 0x09f8d400, 0},
-        {"813",    "813",    "813_xions_defeat",                  0x0a13f600, 0x0a3c9c00, 0x0a0e1600, 0},
-        {"814",    "814",    "814_sora_walk",                     0x0a677c00, 0x0a902200, 0x0a64f000, 0},
-        {"815",    "815",    "815_sora_release_kairi",            0x0a6e4200, 0x0a96e800, 0x0a6bf000, 0},
-        {"816",    "816",    "816_kairi_memories",                0x0a7a9200, 0x0aa33800, 0x0a78ca00, 0},
-        {"817",    "817_mm", "817_namine_and_diz",                0x0a857600, 0x0aae1c00, 0x0a845800, 0},
-        {"818",    "818",    "818_why_the_sun_sets_red",          0x0ab4be00, 0x0add6400, 0x0ab57800, 0},
-        {"819",    "819",    "819_sora_wakes_up",                 0x0afeac00, 0x0afeac00, 0x0afeac00, 0}, // double cutscene complement
-        {"821",    "821",    "821_snarl_of_memories",             0x0b043e00, 0x0b2ce400, 0x0b084a00, 0},
-        {"822",    "822",    "822_riku_takes_care_of_xion",       0x0b514600, 0x0b79ec00, 0x0b57ea00, 0},
-        {"823",    "823",    "823_roxas_passes_by",               0x0b5b5e00, 0x0b840400, 0x0b626e00, 0},
-        {"824",    "824",    "824_xions_dream",                   0x0b65a200, 0x0b8e4800, 0x0b6d1800, 0},
-        {"825",    "825",    "825_xions_capture",                 0x0b8a7a00, 0x0bb32000, 0x0b937600, 0},
-        {"826",    "826",    "826_hollow_bastion_memories",       0x0bd74600, 0x0bffec00, 0x0be21a00, 0},
-        {"827",    "827",    "827_agrabah_keyhole_memory",        0x0be7e000, 0x0c108600, 0x0bf35400, 0},
-        {"828",    "828",    "828_xion_and_riku",                 0x0bedf200, 0x0c169800, 0x0bf9ae00, 0},
-        {"829",    "829",    "829_rikus_resolve",                 0x0c76a800, 0x0c9f4e00, 0x0c873400, 0},
-        {"830",    "830_mm", "830_mickey_and_riku_ansem",         0x0c863a00, 0x0caee000, 0x0c981000, 0},
-        {"831",    "831",    "831_xion_and_namine",               0x0ca47c00, 0x0ccd2200, 0x0cb79400, 0},
-        {"832",    "832",    "832_xion_and_axel_face_off",        0x0cb01c00, 0x0cd8c200, 0x0cc3b000, 0},
-        {"833",    "833_mm", "833_xion_attacks",                  0x0cee2000, 0x0d16c600, 0x0d043200, 0},
-        {"834",    "834",    "834_winner",                        0x0d45bc00, 0x0d6e6200, 0x0d5f7800, 0},
-        {"835",    "835",    "835_skyscrapper_battle",            0x0d5e0400, 0x0d86aa00, 0x0d782e00, 0},
-        {"836",    "836_mm", "836_roxas_and_riku",                0x0d6f9400, 0x0d983a00, 0x0d8a7e00, 0},
-        {"837",    "837",    "837_riku_turns_into_ansem",         0x0da1ea00, 0x0dca9000, 0x0dbed000, 0},
-        {"838",    "838",    "838_clocktower",                    0x0e063600, 0x0e063600, 0x0e063600, 0}, // double cutscene complement
-        {"839_de", "839",    "839_riku_please_stop_him_de",       0x0e0db400, 0x0e0db400, 0x0e0db400, 0}, // double cutscene complement
-        {"839_en", "839",    "839_riku_please_stop_him_en",       0x0e0e1200, 0x0e0e1200, 0x0e0e1200, 0}, // double cutscene complement
-        {"839_es", "839",    "839_riku_please_stop_him_es",       0x0e0e6c00, 0x0e0e6c00, 0x0e0e6c00, 0}, // double cutscene complement
-        {"839_fr", "839",    "839_riku_please_stop_him_fr",       0x0e0ecc00, 0x0e0ecc00, 0x0e0ecc00, 0}, // double cutscene complement
-        {"839_it", "839",    "839_riku_please_stop_him_it",       0x0e0f1600, 0x0e0f1600, 0x0e0f1600, 0}, // double cutscene complement
-        {"840",    "840",    "840_after_the_battle",              0x0e0f5e00, 0x0e380400, 0x0e2e4200, 0},
-        {"841",    "841",    "841_xion_fading_from_clocktower",   0x0e444c00, 0x0e444c00, 0x0e444c00, 0}, // double cutscene complement
-        {"842",    "842",    "842_a_new_day",                     0x0e4bd400, 0x0e747a00, 0x0e6dfa00, 0},
-        {"843",    "843_mm", "843_the_usual_spot",                0x0e641200, 0x0e8cb800, 0x0e873800, 0},
-        {"845",    "845",    "845_the_dark_margin_sora_whisper",  0x0e6fa600, 0x0e984c00, 0x0e938e00, 0},
-        {"846",    "846",    "846_axel_and_saix",                 0x0e75bc00, 0x0e9e6200, 0x0e99ee00, 0},
-        {"847",    "847",    "847_roxas_leaves_the_organization", 0x0e9c2000, 0x0ec4c600, 0x0ec12c00, 0},
-        {"848",    "848",    "848_xions_end",                     0x0eb91800, 0x0ee1be00, 0x0edf4600, 0},
+        {"802",    "hd802_mm", "802_opening",                       0x088b2e00, 0x08b3d400, 0x0876e800, 0, 1},
+        {"803",    "hd803",    "803_meet_xion",                     0x0987ec00, 0x09b09200, 0x097c8800, 0, 1},
+        {"804",    "hd804",    "804_roxas_recusant_sigil",          0x09ae9400, 0x09d73a00, 0x09a4e000, 0, 1},
+        {"805",    "hd805",    "805_the_dark_margin",               0x09b80600, 0x09e0ac00, 0x09aeb200, 0, 1},
+        {"806",    "hd806",    "806_sora_entering_pod",             0x09e83800, 0x0a10de00, 0x09e0ba00, 0, 1},
+        {"808",    "hd808",    "808_sunset_memory",                 0x09f24c00, 0x0a1af200, 0x09eb2e00, 0, 1},
+        {"809",    "hd809",    "809_xions_defeat",                  0x09f79400, 0x0a203a00, 0x09f0ac00, 0, 1},
+        {"810",    "hd810",    "810_the_main_in_black_reflects",    0x09ff8000, 0x0a282600, 0x09f8d400, 0, 1},
+        {"813",    "hd813_mm", "813_xions_defeat",                  0x0a13f600, 0x0a3c9c00, 0x0a0e1600, 0, 1},
+        {"814",    "hd814",    "814_sora_walk",                     0x0a677c00, 0x0a902200, 0x0a64f000, 0, 1},
+        {"815",    "hd815",    "815_sora_release_kairi",            0x0a6e4200, 0x0a96e800, 0x0a6bf000, 0, 1},
+        {"816",    "hd816",    "816_kairi_memories",                0x0a7a9200, 0x0aa33800, 0x0a78ca00, 0, 1},
+        {"817",    "hd817_mm", "817_namine_and_diz",                0x0a857600, 0x0aae1c00, 0x0a845800, 0, 1},
+        {"818",    "hd818_mm", "818_why_the_sun_sets_red",          0x0ab4be00, 0x0add6400, 0x0ab57800, 0, 1},
+        {"819",    "hd819",    "819_sora_wakes_up",                 0x0afeac00, 0x0afeac00, 0x0afeac00, 0, 1}, // double cutscene complement
+        {"821",    "hd821_mm", "821_snarl_of_memories",             0x0b043e00, 0x0b2ce400, 0x0b084a00, 0, 1},
+        {"822",    "hd822",    "822_riku_takes_care_of_xion",       0x0b514600, 0x0b79ec00, 0x0b57ea00, 0, 1},
+        {"823",    "hd823",    "823_roxas_passes_by",               0x0b5b5e00, 0x0b840400, 0x0b626e00, 0, 1},
+        {"824",    "hd824_mm", "824_xions_dream",                   0x0b65a200, 0x0b8e4800, 0x0b6d1800, 0, 1},
+        {"825",    "hd825_mm", "825_xions_capture",                 0x0b8a7a00, 0x0bb32000, 0x0b937600, 0, 1},
+        {"826",    "hd826",    "826_hollow_bastion_memories",       0x0bd74600, 0x0bffec00, 0x0be21a00, 0, 1},
+        {"827",    "hd827",    "827_agrabah_keyhole_memory",        0x0be7e000, 0x0c108600, 0x0bf35400, 0, 1},
+        {"828",    "hd828_mm", "828_xion_and_riku",                 0x0bedf200, 0x0c169800, 0x0bf9ae00, 0, 1},
+        {"829",    "hd829_mm", "829_rikus_resolve",                 0x0c76a800, 0x0c9f4e00, 0x0c873400, 0, 1},
+        {"830",    "hd830_mm", "830_day_354_mickey_and_riku_ansem", 0x0c863a00, 0x0caee000, 0x0c981000, 60, 1|0x10000},
+        {"831",    "hd831",    "831_xion_and_namine",               0x0ca47c00, 0x0ccd2200, 0x0cb79400, 0, 1},
+        {"832",    "hd832_mm", "832_xion_and_axel_face_off",        0x0cb01c00, 0x0cd8c200, 0x0cc3b000, 0, 1},
+        {"833",    "hd833_mm", "833_xion_attacks",                  0x0cee2000, 0x0d16c600, 0x0d043200, 0, 1},
+        {"834",    "hd834",    "834_winner",                        0x0d45bc00, 0x0d6e6200, 0x0d5f7800, 0, 1},
+        {"835",    "hd835",    "835_skyscrapper_battle",            0x0d5e0400, 0x0d86aa00, 0x0d782e00, 0, 1},
+        {"836",    "hd836_mm", "836_roxas_and_riku",                0x0d6f9400, 0x0d983a00, 0x0d8a7e00, 0, 1},
+        {"837",    "hd837_mm", "837_riku_turns_into_ansem",         0x0da1ea00, 0x0dca9000, 0x0dbed000, 0, 1},
+        {"838",    "hd838",    "838_clocktower",                    0x0e063600, 0x0e063600, 0x0e063600, 0, 1}, // double cutscene complement
+        {"839_de", "hd839",    "839_riku_please_stop_him_de",       0x0e0db400, 0x0e0db400, 0x0e0db400, 0, 1}, // double cutscene complement
+        {"839_en", "hd839",    "839_riku_please_stop_him_en",       0x0e0e1200, 0x0e0e1200, 0x0e0e1200, 0, 1}, // double cutscene complement
+        {"839_es", "hd839",    "839_riku_please_stop_him_es",       0x0e0e6c00, 0x0e0e6c00, 0x0e0e6c00, 0, 1}, // double cutscene complement
+        {"839_fr", "hd839",    "839_riku_please_stop_him_fr",       0x0e0ecc00, 0x0e0ecc00, 0x0e0ecc00, 0, 1}, // double cutscene complement
+        {"839_it", "hd839",    "839_riku_please_stop_him_it",       0x0e0f1600, 0x0e0f1600, 0x0e0f1600, 0, 1}, // double cutscene complement
+        {"840",    "hd840_mm", "840_after_the_battle",              0x0e0f5e00, 0x0e380400, 0x0e2e4200, 0, 1},
+        {"841",    "hd841",    "841_xion_fading_from_clocktower",   0x0e444c00, 0x0e444c00, 0x0e444c00, 0, 1}, // double cutscene complement
+        {"842",    "hd842",    "842_a_new_day",                     0x0e4bd400, 0x0e747a00, 0x0e6dfa00, 0, 1},
+        {"843",    "hd843_mm", "843_the_usual_spot",                0x0e641200, 0x0e8cb800, 0x0e873800, 0, 1},
+        {"845",    "hd845",    "845_the_dark_margin_sora_whisper",  0x0e6fa600, 0x0e984c00, 0x0e938e00, 0, 1},
+        {"846",    "hd846_mm", "846_axel_and_saix",                 0x0e75bc00, 0x0e9e6200, 0x0e99ee00, 0, 1},
+        {"847",    "hd847_mm", "847_roxas_leaves_the_organization", 0x0e9c2000, 0x0ec4c600, 0x0ec12c00, 0, 1},
+        {"848",    "hd848_mm", "848_xions_end",                     0x0eb91800, 0x0ee1be00, 0x0edf4600, 0, 1},
+    }};
+
+    Dialogues = std::array<Plugins::CutsceneEntry, 103> {{
+        {"000" , "hd000" ,  "000_day_7_when_we_first_met",          0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"002" , "hd002" ,  "002_day_7_the_castle_that_never_was",  0x6f2f696d, 0x00000000, 0x00000000, 0, 8},
+        {"003" , "hd003" ,  "003_day_7_all_i_had",                  0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"004" , "hd004" ,  "004_day_8_icing_on_the_cake_part_1",   0x8ed1d22a, 0x00000000, 0x00000000, 0, 8},
+        {"006" , "hd006" ,  "006_day_8_icing_on_the_cake_part_2",   0x8e475c2a, 0x00000000, 0x00000000, 0, 8},
+        {"007a", "hd007a",  "007a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"007b", "hd007b",  "007b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"007c", "hd007c",  "007c_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"007d", "hd007d",  "007d_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"007e", "hd007e",  "007e_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"008" , "hd008" ,  "008_day_14",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"009" , "hd009" ,  "009_day_14",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"010" , "hd010" ,  "010_day_22",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"011" , "hd011" ,  "011_day_23",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"012" , "hd012" ,  "012_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"017" , "hd017" ,  "017_day_24",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"018" , "hd018" ,  "018_day_24",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"019" , "hd019" ,  "019_day_24",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"020" , "hd020" ,  "020_day_25",                           0x8e479c04, 0x00000000, 0x00000000, 0, 8},
+        {"021" , "hd021" ,  "021_day_25",                           0x930be219, 0x00000000, 0x00000000, 0, 8},
+        {"022" , "hd022" ,  "022_day_25",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"024" , "hd024" ,  "024_day_26",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"025" , "hd025" ,  "025_day_26",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"027" , "hd027" ,  "027_day_27",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"028" , "hd028" ,  "028_day_49_sleep",                     0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"029" , "hd029" ,  "029_day_50_familiar_sound",            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"030" , "hd030" ,  "030_day_50",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"031" , "hd031" ,  "031_day_50",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"033" , "hd033" ,  "033_day_51",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"034" , "hd034" ,  "034_day_71",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"035" , "hd035" ,  "035_day_71",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"036" , "hd036" ,  "036_day_72",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"039" , "hd039" ,  "039_day_72",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"043a", "hd043a",  "043a_day_74_part_1",                   0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"043b", "hd043b",  "043b_day_74_part_2",                   0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"044" , "hd044" ,  "044_day_74",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"046" , "hd046" ,  "046_day_75",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"048a", "hd048a",  "048a_day_94_hearts_part_1",            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"048b", "hd048b",  "048b_day_94_hearts_part_2",            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"050" , "hd050" ,  "050_day_95_nobodies_part_1",           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"051" , "hd051" ,  "051_day_95_nobodies_part_2",           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"054" , "hd054" ,  "054_day_96",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"055" , "hd055" ,  "055_day_96",                           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"056" , "hd056" ,  "056_day_117_secrets_part_1",           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"059" , "hd059" ,  "059_day_117_secrets_part_2",           0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"063" , "hd063" ,  "063_day_118",                          0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"064" , "hd064" ,  "064_day_118",                          0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"065" , "hd065" ,  "065_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"066a", "hd066a",  "066a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"066b", "hd066b",  "066b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"067" , "hd067" ,  "067_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"068" , "hd068" ,  "068_day_150",                          0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"070" , "hd070" ,  "070_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"071" , "hd071" ,  "071_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"074" , "hd074" ,  "074_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"076" , "hd076" ,  "076_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"077" , "hd077" ,  "077_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"080" , "hd080" ,  "080_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"082a", "hd082a",  "082a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"082b", "hd082b",  "082b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"084" , "hd084" ,  "084_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"085" , "hd085" ,  "085_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"086a", "hd086a",  "086a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"086b", "hd086b",  "086b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"086h", "hd086h",  "086h_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"087" , "hd087" ,  "087_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"089" , "hd089" ,  "089_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"090" , "hd090" ,  "090_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"092" , "hd092" ,  "092_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"094" , "hd094" ,  "094_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"095" , "hd095" ,  "095_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"096" , "hd096" ,  "096_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"098" , "hd098" ,  "098_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"099" , "hd099" ,  "099_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"100a", "hd100a",  "100a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"106" , "hd106" ,  "106_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"107" , "hd107" ,  "107_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"108" , "hd108" ,  "108_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"109" , "hd109" ,  "109_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"110" , "hd110" ,  "110_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"111" , "hd111" ,  "111_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"112a", "hd112a",  "112a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"112b", "hd112b",  "112b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"112c", "hd112c",  "112c_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"113" , "hd113" ,  "113_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"115b", "hd115b",  "115b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"116" , "hd116" ,  "116_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"117" , "hd117" ,  "117_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"118" , "hd118" ,  "118_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"119" , "hd119" ,  "119_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"123" , "hd123" ,  "123_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"124" , "hd124" ,  "124_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"126" , "hd126" ,  "126_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"127" , "hd127" ,  "127_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"128" , "hd128" ,  "128_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"129" , "hd129" ,  "129_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"130a", "hd130a",  "130a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"131a", "hd131a",  "131a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"132" , "hd132" ,  "132_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"132a", "hd132a",  "132a_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"133b", "hd133b",  "133b_day_",                            0x07000000, 0x00000000, 0x00000000, 0, 8},
+        {"136" , "hd136" ,  "136_day_",                             0x07000000, 0x00000000, 0x00000000, 0, 8},
+
+        {"830",  "hd830_mm","830_day_354_mickey_and_riku_ansem",    0x8E46F41C, 0x00000000, 0x00000000, 0, 8|0x10000},
     }};
 
     BgmEntries = std::array<BgmEntry, 38> {{
@@ -416,7 +546,7 @@ PluginKingdomHeartsDays::PluginKingdomHeartsDays(u32 gameCode)
     }};
 
     StreamedBgmEntries = std::array<StreamedBgmEntry, 2> {{
-        { 0x5a, 0, "Dearly Beloved", 2900195 },
+        { 0x5a, 0,  "Dearly Beloved",           2900195 },
         { 0x78, 39, "Dearly Beloved (Reprise)", 2459033 }
     }};
 }
@@ -430,9 +560,10 @@ void PluginKingdomHeartsDays::overrideConfigs(
     if (AutomaticallyMapJoysticks)
     {
         overrideJoystickMappings(setIntConfig);
+        setBoolConfig(tomlUniqueIdentifier() + ".JoystickDefaultsApplied", true);
     }
 
-    KingdomHeartsHDCollection::KHMareConfig* config = KingdomHeartsHDCollection::config();
+    KingdomHeartsHDCollection::KHMareConfig* config = SyncSettingsWithHDCollection ? KingdomHeartsHDCollection::config() : nullptr;
     if (config == nullptr)
     {
         return;
@@ -474,14 +605,20 @@ void PluginKingdomHeartsDays::overrideConfigs(
 
 void PluginKingdomHeartsDays::overrideJoystickMappings(std::function<void(std::string, int)> setIntConfig)
 {
-    KingdomHeartsHDCollection::KHMareConfig* config = KingdomHeartsHDCollection::config();
+    KingdomHeartsHDCollection::KHMareConfig* config = SyncSettingsWithHDCollection ? KingdomHeartsHDCollection::config() : nullptr;
     if (config == nullptr)
     {
-        KingdomHeartsHDCollection::applyJoystickMappings(setIntConfig, false);
+        if (!JoystickDefaultsApplied)
+            KingdomHeartsHDCollection::applyJoystickMappings(setIntConfig, false);
         return;
     }
 
     KingdomHeartsHDCollection::applyKeyboardAndJoystickMappings(config, setIntConfig);
+}
+
+void PluginKingdomHeartsDays::applyRecommendedJoystickMappings(std::function<void(std::string, int)> setIntConfig)
+{
+    KingdomHeartsHDCollection::applyJoystickMappings(setIntConfig, false);
 }
 
 std::string PluginKingdomHeartsDays::saveFilePath()
@@ -516,126 +653,27 @@ std::string PluginKingdomHeartsDays::saveFilePath()
     return saveFilePathStr + saveFileName;
 }
 
-bool PluginKingdomHeartsDays::shouldStartInFullscreen() {
-    KingdomHeartsHDCollection::KHMareConfig* config = KingdomHeartsHDCollection::config();
-    if (config == nullptr)
-    {
-        return FullscreenOnStartup;
+StartupWindowConfig PluginKingdomHeartsDays::startupWindowConfig()
+{
+    KingdomHeartsHDCollection::KHMareConfig* config = SyncSettingsWithHDCollection ? KingdomHeartsHDCollection::config() : nullptr;
+    if (config == nullptr) {
+        return { FullscreenOnStartup ? 1 : -1, 0, 0 };
     }
-    return config->windowMode == 0;
+    // Launcher display mode: 0 = fullscreen, 1 = borderless, 2 = windowed.
+    StartupWindowConfig result;
+    result.mode = config->windowMode;
+    result.width = config->resolutionWidth;
+    result.height = config->resolutionHeight;
+    delete config;
+    return result;
 }
 
-void PluginKingdomHeartsDays::loadLocalization() {
-    u8* rom = (u8*)nds->GetNDSCart()->GetROM();
-
-    std::string language = TextLanguage;
-    if (language == "") {
-        language = "en-US";
-    }
-
-    std::string LocalizationFilePath = localizationFilePath(language);
-    Platform::FileHandle* f = Platform::OpenLocalFile(LocalizationFilePath.c_str(), Platform::FileMode::ReadText);
-    if (f) {
-        char linebuf[1024];
-        char entryname[32];
-        char entryval[1024];
-        while (!Platform::IsEndOfFile(f))
-        {
-            if (!Platform::FileReadLine(linebuf, 1024, f))
-                break;
-
-            int ret = sscanf(linebuf, "%31[A-Za-z_0-9]=%[^\t\r\n]", entryname, entryval);
-            entryname[31] = '\0';
-            if (ret < 2) continue;
-
-            std::string entrynameStr = std::string(entryname);
-            if (entrynameStr.compare(0, 2, "0x") == 0) {
-                int addrGap = 0;
-                unsigned int addr = std::stoul(entrynameStr.substr(2), nullptr, 16);
-
-                bool ended = false;
-                for (int i = 0; i < 1023; i++) {
-                    if (*((u8*)&rom[addr + i]) == 0x00) {
-                        break;
-                    }
-
-                    if (entryval[i + addrGap] == '\\' && entryval[i + addrGap + 1] == 'n') {
-                        *((u8*)&rom[addr + i]) = 0x0A;
-                        addrGap++;
-                        continue;
-                    }
-
-                    if (entryval[i + addrGap] == 0 || entryval[i + addrGap] == '\0') {
-                        ended = true;
-                    }
-
-                    if (ended) {
-                        *((u8*)&rom[addr + i]) = 0x20;
-                    }
-                    else {
-                        *((u8*)&rom[addr + i]) = entryval[i + addrGap];
-                    }
-                }
-            }
-        }
-
-        CloseFile(f);
-    }
-    else if (false) { // Method that exports the strings from the game ROM
-        int firstAddr = 0;
-        int lastAddr = 0;
-        bool validCharFound = false;
-        bool forbCharFound = false;
-        for (int addr = 0x0689D330; addr < 0x06C49D0C; addr++) {
-            bool usual = rom[addr] >= 0x41 && rom[addr] <= 0x7E;
-            bool accents = rom[addr] == 0xC2 || rom[addr] == 0xC3 || (rom[addr] >= 0x80 && rom[addr] <= 0xBF);
-            bool quotes = rom[addr] == 0xE2 || rom[addr] == 0x80 || rom[addr] == 0x9C || rom[addr] == 0x9D;
-            bool unusual = (rom[addr] >= 0x20 && rom[addr] <= 0x40) || accents || quotes || rom[addr] == 0x0A;
-            bool forb = rom[addr] == 0x93 || rom[addr] == 0x5F || rom[addr] == 0x2F;
-            if (usual || unusual) {
-                if (firstAddr == 0) {
-                    firstAddr = addr;
-                    lastAddr = addr;
-                }
-                else {
-                    lastAddr = addr;
-                }
-            }
-            if (usual) {
-                validCharFound = true;
-            }
-            if (forb) {
-                forbCharFound = true;
-            }
-            if (!usual && !unusual) {
-                if (firstAddr != 0) {
-                    if (!forbCharFound && validCharFound && lastAddr - firstAddr > 2) {
-                        printf("0x%08X=", firstAddr);
-                        for (int pAddr = firstAddr; pAddr <= lastAddr; pAddr++) {
-                            if ((char)rom[pAddr] == 0x0A) {
-                                printf("\\n");
-                            }
-                            else {
-                                printf("%c", (char)rom[pAddr]);
-                            }
-                        }
-                        printf("\n");
-                    }
-
-                    firstAddr = 0;
-                    lastAddr = 0;
-                    validCharFound = false;
-                    forbCharFound = false;
-                }
-            }
-        }
-    }
+bool PluginKingdomHeartsDays::shouldOpenKHExtendedSettings() {
+    return GameScene == gameScene_Intro || GameScene == gameScene_TitleScreen || GameScene == gameScene_ConfigMenu;
 }
 
 void PluginKingdomHeartsDays::onLoadROM() {
     Plugin::onLoadROM();
-
-    loadLocalization();
 
     u8* rom = (u8*)nds->GetNDSCart()->GetROM();
 
@@ -655,13 +693,11 @@ void PluginKingdomHeartsDays::onLoadROM() {
             break;
         }
     }
-    cutscenesAddressOffset = firstCutsceneAddr - getMobiCutsceneAddress(&Cutscenes[0]);
+    cutscenesAddressOffset = firstCutsceneAddr - getCutsceneAddress(&Cutscenes[0]);
 }
 
 void PluginKingdomHeartsDays::onLoadState() {
     Plugin::onLoadState();
-
-    loadLocalization();
 
     GameScene = gameScene_InGameWithMap;
 }
@@ -1569,11 +1605,11 @@ std::vector<ShapeData2D> PluginKingdomHeartsDays::renderer_topScreen_2DShapes() 
             break;
 
         case gameScene_PauseMenu:
-            // pause menu
-            shapes.push_back(ShapeBuilder2D::square()
+            // pause menu (hidden because we got the new one on overlay)
+            /*shapes.push_back(ShapeBuilder2D::square()
                     .placeAtCorner(corner_Center)
                     .hudScale(hudScale)
-                    .build(aspectRatio));
+                    .build(aspectRatio));*/
 
             // background
             shapes.push_back(ShapeBuilder2D::square()
@@ -1765,10 +1801,10 @@ int PluginKingdomHeartsDays::renderer_gameSceneState() {
             break;
 
         case gameScene_Cutscene:
-            if (detectTopScreenMobiCutscene() == nullptr) {
+            if (detectTopScreenCutscene() == nullptr) {
                 state |= (1 << gameSceneState_bottomScreenCutscene);
             }
-            else if (detectBottomScreenMobiCutscene() == nullptr) {
+            else if (detectBottomScreenCutscene() == nullptr) {
                 state |= (1 << gameSceneState_topScreenCutscene);
             }
             break;
@@ -1888,9 +1924,6 @@ int PluginKingdomHeartsDays::renderer_brightnessMode()
         return brightnessMode_Default;
     }
 
-    if (_ShouldHideScreenForTransitions) {
-        return brightnessMode_None;
-    }
     if (GameScene == gameScene_InGameWithMap) {
         return brightnessMode_TopScreen;
     }
@@ -1935,6 +1968,29 @@ void PluginKingdomHeartsDays::applyHotkeyToInputMaskOrTouchControls(u32* InputMa
 void PluginKingdomHeartsDays::applyAddonKeysToInputMaskOrTouchControls(u32* InputMask, u16* touchX, u16* touchY, bool* isTouching, u32* AddonMask, u32* AddonPress)
 {
     if (GameScene == -1) {
+        return;
+    }
+
+    if (JoystickConfirmIndex != 0)
+    {
+        bool aPressed = ((~(*InputMask)) & (1<<0)) != 0;
+        bool bPressed = ((~(*InputMask)) & (1<<1)) != 0;
+        if (aPressed) {
+            *InputMask &= ~(1<<1); // B
+        }
+        else {
+            *InputMask |= (1<<1); // B
+        }
+        if (bPressed) {
+            *InputMask &= ~(1<<0); // A
+        }
+        else {
+            *InputMask |= (1<<0); // A
+        }
+    }
+
+    // While the cutscene Skip/Continue menu is open, the d-pad navigates it.
+    if (_superApplyAddonKeysToCutsceneMenu(AddonMask, AddonPress, HK_CommandMenuUp, HK_CommandMenuDown)) {
         return;
     }
 
@@ -2179,23 +2235,148 @@ bool PluginKingdomHeartsDays::overrideMouseTouchCoords(int width, int height, in
 
 void PluginKingdomHeartsDays::applyTouchKeyMaskToTouchControls(u16* touchX, u16* touchY, bool* isTouching, u32 TouchKeyMask)
 {
-    if (GameScene == gameScene_InGameWithMap || GameScene == gameScene_InGameWithDouble3D) {
-
-        // Note: this work whenever a save is loaded or created, but fails if the user manually changes the setting later
-        u32 cameraSpeedMenuAddress = getAnyByCart(INGAME_MENU_CONTROL_SETTING_ADDRESS_US,
-                                                  INGAME_MENU_CONTROL_SETTING_ADDRESS_EU,
-                                                  INGAME_MENU_CONTROL_SETTING_ADDRESS_JP,
-                                                  INGAME_MENU_CONTROL_SETTING_ADDRESS_JP_REV1);
-
-        if (nds->ARM7Read8(cameraSpeedMenuAddress) & 0x40) { // changing from normal camera speed to slow camera speed
-            nds->ARM7Write8(cameraSpeedMenuAddress, nds->ARM7Read8(cameraSpeedMenuAddress) - 0x40);
-        }
-        if (nds->ARM7Read8(cameraSpeedMenuAddress) & 0x80) { // changing from fast camera speed to slow camera speed
-            nds->ARM7Write8(cameraSpeedMenuAddress, nds->ARM7Read8(cameraSpeedMenuAddress) - 0x80);
-        }
-
-        _superApplyTouchKeyMaskToTouchControls(touchX, touchY, isTouching, TouchKeyMask, CameraSensitivity, false);
+    if (GameScene != gameScene_InGameWithMap && GameScene != gameScene_InGameWithDouble3D)
+    {
+        return;
     }
+
+    // Note: this work whenever a save is loaded or created, but fails if the user manually changes the setting later
+    u32 cameraSpeedMenuAddress = getAnyByCart(INGAME_MENU_CONTROL_SETTING_ADDRESS_US,
+                                              INGAME_MENU_CONTROL_SETTING_ADDRESS_EU,
+                                              INGAME_MENU_CONTROL_SETTING_ADDRESS_JP,
+                                              INGAME_MENU_CONTROL_SETTING_ADDRESS_JP_REV1);
+
+    if (nds->ARM7Read8(cameraSpeedMenuAddress) & 0x40) { // changing from normal camera speed to slow camera speed
+        nds->ARM7Write8(cameraSpeedMenuAddress, nds->ARM7Read8(cameraSpeedMenuAddress) - 0x40);
+    }
+    if (nds->ARM7Read8(cameraSpeedMenuAddress) & 0x80) { // changing from fast camera speed to slow camera speed
+        nds->ARM7Write8(cameraSpeedMenuAddress, nds->ARM7Read8(cameraSpeedMenuAddress) - 0x80);
+    }
+
+    s16 rStrength = (s16)CameraSensitivity;
+    s16 right = (s16)(((~TouchKeyMask) & 0xF) << rStrength);
+    s16 left  = (s16)((((~TouchKeyMask) >> 4)  & 0xF) << rStrength);
+    s16 down  = (s16)((((~TouchKeyMask) >> 8)  & 0xF) << rStrength);
+    s16 up    = (s16)((((~TouchKeyMask) >> 12) & 0xF) << rStrength);
+    s16 axisX = left - right;
+    s16 axisY = up - down;
+
+    if (axisX > 127) axisX = 127;
+    if (axisX < -127) axisX = -127;
+    if (axisX < 0) axisX = axisX + 65536;
+
+    if (axisY > 127) axisY = 127;
+    if (axisY < -127) axisY = -127;
+    if (axisY < 0) axisY = axisY + 65536;
+
+
+    // Reference:
+    // https://github.com/shocoman/Analog-Controls-for-NDS-Games-on-3DS/tree/master/patches_for_other_games/kingdom_hearts_358_2_days/action_replay_codes
+
+    u32 ADDR_MAILBOX = 0x027FFDF0;
+    u32 ADDR_BOOT_STAGE_COUNTER = 0x027FFC3C;
+    u32 ADDR_HOOK_CAVE = 0x02000A78;
+
+    nds->ARM7Write16(ADDR_MAILBOX + 6, axisX);
+    nds->ARM7Write16(ADDR_MAILBOX + 8, axisY);
+
+    if (nds->ARM7Read32(ADDR_BOOT_STAGE_COUNTER) > 0x300) {
+        static const u32 hookCode[] = {
+            0xE92D403E, 0xE59F409C,
+            0xE1D440B0, 0xE3540000,
+            0x1A000000, 0xE8BD803E,
+            0xE1A05804, 0xE1A04C04,
+            0xE1A04C44, 0xE1A05C45,
+            0xE2655000, 0xE1A00004,
+            0xE1A01005, 0xE59F5070,
+            0xE12FFF35, 0xE2800902,
+            0xE8BD803E, 0xE92D0007,
+            0xE59F0058, 0xE1D020F6,
+            0xE1B02282, 0xC28EE078,
+            0xB28EE024, 0xB2622000,
+            0x158620A8, 0x13A07010,
+            0xE8BD0007, 0xE2175004,
+            0xE12FFF1E, 0xE92D0007,
+            0xE59F0028, 0xE1D020F8,
+            0xE1B02202, 0xC28EE024,
+            0xB28EE088, 0xB2622000,
+            0x158620AC, 0x13A07010,
+            0x13A00000, 0xE8BD0007,
+            0xE2172001, 0xE12FFF1E,
+            0x027FFDF0, 0x0200524C,
+        };
+
+        u32 addr = ADDR_HOOK_CAVE;
+        for (u32 word : hookCode) {
+            nds->ARM7Write32(addr, word);
+            addr += 4;
+        }
+    }
+
+    if (nds->ARM7Read32(ADDR_BOOT_STAGE_COUNTER) > 0x400) {
+        if (isUsaCart())
+        {
+            if (nds->ARM7Read32(0x020A084C) == 0xE12FFF1E)
+                nds->ARM7Write32(0x020A084C, 0xEAFD8089);
+
+            if (nds->ARM7Read32(0x0204DE40) == 0xE2172001) {
+                nds->ARM7Write32(0x0204DD60, 0xEBFECB55);
+                nds->ARM7Write32(0x0204DE40, 0xEBFECB29);
+            }
+        }
+
+        if (isEuropeCart())
+        {
+            if (nds->ARM7Read32(0x020A086C) == 0xE12FFF1E)
+                nds->ARM7Write32(0x020A086C, 0xEAFD8081);
+
+            if (nds->ARM7Read32(0x0204DE60) == 0xE2172001) {
+                nds->ARM7Write32(0x0204DD80, 0xEBFECB4D);
+                nds->ARM7Write32(0x0204DE60, 0xEBFECB21);
+            }
+        }
+
+        if (isJapanCart())
+        {
+            if (isJapanCartRev1())
+            {
+                if (nds->ARM7Read32(0x020A03F4) == 0xE12FFF1E)
+                    nds->ARM7Write32(0x020A03F4, 0xEAFD819F);
+
+                if (nds->ARM7Read32(0x0204E240) == 0xE2172001) {
+                    nds->ARM7Write32(0x0204E160, 0xEBFECA55);
+                    nds->ARM7Write32(0x0204E240, 0xEBFECA29);
+                }
+            }
+            else
+            {
+                if (nds->ARM7Read32(0x020A0434) == 0xE12FFF1E)
+                    nds->ARM7Write32(0x020A0434, 0xEAFD818F);
+
+                if (nds->ARM7Read32(0x0204E280) == 0xE2172001) {
+                    nds->ARM7Write32(0x0204E1A0, 0xEBFECA45);
+                    nds->ARM7Write32(0x0204E280, 0xEBFECA19);
+                }
+            }
+        }
+    }
+}
+
+void PluginKingdomHeartsDays::applyGameSettingsKeepAliveToInputMask(u32* InputMask)
+{
+    if (GameScene != gameScene_TitleScreen)
+    {
+        settingsOverlayKeepAliveTimer = 0;
+        return;
+    }
+
+    // Tap Y once a second so the title screen never sits idle long enough to drop into
+    // the intro cutscene while the game settings has real inputs suspended.
+    settingsOverlayKeepAliveTimer++;
+    if ((settingsOverlayKeepAliveTimer % 60) < 6)
+        *InputMask &= ~(1 << 11); // Y
+    else
+        *InputMask |= (1 << 11); // Y
 }
 
 bool PluginKingdomHeartsDays::shouldRumble() {
@@ -2513,8 +2694,8 @@ int PluginKingdomHeartsDays::detectGameScene()
     bool isLoadMenu = nds->ARM7Read8(getAnyByCart(IS_LOAD_MENU_US, IS_LOAD_MENU_EU, IS_LOAD_MENU_JP, IS_LOAD_MENU_JP_REV1)) != 0;
     bool isDaysCounter = nds->ARM7Read8(getAnyByCart(IS_DAYS_COUNTER_US, IS_DAYS_COUNTER_EU, IS_DAYS_COUNTER_JP, IS_DAYS_COUNTER_JP_REV1)) ==
         getAnyByCart(IS_DAYS_COUNTER_VALUE_US, IS_DAYS_COUNTER_VALUE_EU, IS_DAYS_COUNTER_VALUE_JP, IS_DAYS_COUNTER_VALUE_JP_REV1);
-    bool isDeathCounter = nds->ARM7Read8(getAnyByCart(DEATH_SCREEN_ADDRESS_US, DEATH_SCREEN_ADDRESS_EU, DEATH_SCREEN_ADDRESS_JP, DEATH_SCREEN_ADDRESS_JP_REV1)) ==
-        getAnyByCart(DEATH_SCREEN_VALUE_US, DEATH_SCREEN_VALUE_EU, DEATH_SCREEN_VALUE_JP, DEATH_SCREEN_VALUE_JP_REV1);
+    bool isDeathScreen = nds->ARM7Read8(getAnyByCart(PAUSE_SCREEN_TYPE_ADDRESS_US, PAUSE_SCREEN_TYPE_ADDRESS_EU, PAUSE_SCREEN_TYPE_ADDRESS_JP, PAUSE_SCREEN_TYPE_ADDRESS_JP_REV1)) ==
+        getAnyByCart(PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_US, PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_EU, PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_JP, PAUSE_SCREEN_WITHOUT_LABEL_WITH_WITHDRAW_VALUE_JP_REV1);
     bool isTutorial = nds->ARM7Read32(getAnyByCart(TUTORIAL_ADDRESS_US, TUTORIAL_ADDRESS_EU, TUTORIAL_ADDRESS_JP, TUTORIAL_ADDRESS_JP_REV1)) != 0;
     bool isPauseScreen = nds->ARM7Read8(getAnyByCart(PAUSE_SCREEN_ADDRESS_US, PAUSE_SCREEN_ADDRESS_EU, PAUSE_SCREEN_ADDRESS_JP, PAUSE_SCREEN_ADDRESS_JP_REV1)) != 0;
     bool isTheEnd = nds->ARM7Read8(getAnyByCart(THE_END_SCREEN_ADDRESS_US, THE_END_SCREEN_ADDRESS_EU, THE_END_SCREEN_ADDRESS_JP, THE_END_SCREEN_ADDRESS_JP_REV1)) == 0x60;
@@ -2644,7 +2825,7 @@ int PluginKingdomHeartsDays::detectGameScene()
         return gameScene_Shop;
     }
 
-    if (!isUnplayableArea && isDeathCounter)
+    if (!isUnplayableArea && isDeathScreen)
     {
         return gameScene_DeathScreen;
     }
@@ -2704,7 +2885,7 @@ u32 PluginKingdomHeartsDays::getAspectRatioAddress()
     return getAnyByCart(ASPECT_RATIO_ADDRESS_US, ASPECT_RATIO_ADDRESS_EU, ASPECT_RATIO_ADDRESS_JP, ASPECT_RATIO_ADDRESS_JP_REV1);
 }
 
-u32 PluginKingdomHeartsDays::getMobiCutsceneAddress(CutsceneEntry* entry)
+u32 PluginKingdomHeartsDays::getCutsceneAddress(CutsceneEntry* entry)
 {
     return getAnyByCart(entry->usAddress, entry->euAddress, entry->jpAddress, entry->jpAddress - 0x200);
 }
@@ -2717,10 +2898,38 @@ CutsceneEntry* PluginKingdomHeartsDays::getMobiCutsceneByAddress(u32 cutsceneAdd
 
     CutsceneEntry* cutscene1 = nullptr;
     for (CutsceneEntry* entry = &Cutscenes[0]; entry->usAddress; entry++) {
-        if (getMobiCutsceneAddress(entry) == cutsceneAddressValue - cutscenesAddressOffset) {
+        if (getCutsceneAddress(entry) == cutsceneAddressValue - cutscenesAddressOffset) {
             cutscene1 = entry;
         }
     }
+
+    return cutscene1;
+}
+
+CutsceneEntry* PluginKingdomHeartsDays::getInEngineCutsceneById(u32 cutsceneAddressValue)
+{
+    if (cutsceneAddressValue == 0) {
+        return nullptr;
+    }
+
+    CutsceneEntry* cutscene1 = nullptr;
+    for (CutsceneEntry* entry = &Dialogues[0]; entry->usAddress; entry++) {
+        if (getCutsceneAddress(entry) == cutsceneAddressValue) {
+            cutscene1 = entry;
+        }
+    }
+
+    // TODO: KH This is just temporary until we match all the cutscenes
+    if (cutscene1 == nullptr &&
+            cutsceneAddressValue != 0x20000 &&
+            cutsceneAddressValue != _lastUnknownInEngineCutsceneAddress &&
+            postMessageToOsd != nullptr) {
+        char message[64];
+        snprintf(message, sizeof(message), "Unknown in-engine cutscene address: 0x%08X", cutsceneAddressValue);
+        printf("%s\n", message);
+        postMessageToOsd(message);
+    }
+    _lastUnknownInEngineCutsceneAddress = cutsceneAddressValue;
 
     return cutscene1;
 }
@@ -2730,29 +2939,82 @@ u32 PluginKingdomHeartsDays::detectTopScreenMobiCutsceneAddress()
     return getAnyByCart(CUTSCENE_ADDRESS_US, CUTSCENE_ADDRESS_EU, CUTSCENE_ADDRESS_JP, CUTSCENE_ADDRESS_JP_REV1);
 }
 
+u32 PluginKingdomHeartsDays::detectTopScreenInEngineCutsceneId()
+{
+    if (isMobiCutsceneGameScene())
+    {
+        return false;
+    }
+
+    bool isCharacterControllable = nds->ARM7Read8(
+            getAnyByCart(IS_CHARACTER_CONTROLLABLE_US, IS_CHARACTER_CONTROLLABLE_EU, IS_CHARACTER_CONTROLLABLE_JP, IS_CHARACTER_CONTROLLABLE_JP_REV1)) == 0x01;
+    if (isCharacterControllable)
+    {
+        return false;
+    }
+
+    u32 dialogAddress = getAnyByCart(IN_ENGINE_CUTSCENE_ADDRESS_US, IN_ENGINE_CUTSCENE_ADDRESS_EU, IN_ENGINE_CUTSCENE_ADDRESS_JP, IN_ENGINE_CUTSCENE_ADDRESS_JP_REV1);
+    if (dialogAddress != 0) {
+        u32 dialogValue = nds->ARM7Read32(dialogAddress);
+        if (dialogValue != 0) {
+            return dialogValue;
+        }
+    }
+
+    return 0;
+}
+
 u32 PluginKingdomHeartsDays::detectBottomScreenMobiCutsceneAddress()
 {
     return getAnyByCart(CUTSCENE_ADDRESS_2_US, CUTSCENE_ADDRESS_2_EU, CUTSCENE_ADDRESS_2_JP, CUTSCENE_ADDRESS_2_JP_REV1);
 }
 
-bool PluginKingdomHeartsDays::isCutsceneGameScene()
+bool PluginKingdomHeartsDays::isMobiCutsceneGameScene()
 {
     return GameScene == gameScene_Cutscene;
 }
 
+bool PluginKingdomHeartsDays::isInEngineCutsceneGameScene()
+{
+    return (GameScene == gameScene_InGameWithMap && nds->ARM7Read8(
+                getAnyByCart(IS_CHARACTER_CONTROLLABLE_US, IS_CHARACTER_CONTROLLABLE_EU, IS_CHARACTER_CONTROLLABLE_JP, IS_CHARACTER_CONTROLLABLE_JP_REV1)) != 0x01);
+}
+
+bool PluginKingdomHeartsDays::isCutsceneGameScene()
+{
+    return isMobiCutsceneGameScene() || isInEngineCutsceneGameScene();
+}
+
 bool PluginKingdomHeartsDays::didMobiCutsceneEnded()
 {
-    if (!isCutsceneGameScene()) {
+    if (!isMobiCutsceneGameScene()) {
         return true;
     }
 
     if (isSaveLoaded()) {
         // the old cutscene ended, and a new cutscene started
-        return _NextCutscene != nullptr;
+        return _CutscenesQueue.size() > 1;
     }
 
     return false;
 }
+
+bool PluginKingdomHeartsDays::didInEngineCutsceneEnded()
+{
+    if (!isInEngineCutsceneGameScene()) {
+        return true;
+    }
+
+    u32 cutsceneAddressValue = detectTopScreenInEngineCutsceneId();
+    if (cutsceneAddressValue != 0) {
+        CutsceneEntry* currentCutscene = getInEngineCutsceneById(cutsceneAddressValue);
+        if (currentCutscene != nullptr && currentCutscene->usAddress != CurrentCutscene()->usAddress) {
+            return true;
+        }
+    }
+
+    return false;
+};
 
 bool PluginKingdomHeartsDays::canReturnToGameAfterReplacementCutscene()
 {
@@ -2761,34 +3023,107 @@ bool PluginKingdomHeartsDays::canReturnToGameAfterReplacementCutscene()
         // 1. the cutscene is over
         // 2. the old cutscene ended, and a new cutscene started, so it needs to be skipped as well
         // 3. the cutscene is unskippable, so even if it didn't end, we need to return
-        return !isCutsceneGameScene() || _NextCutscene != nullptr || _IsUnskippableCutscene;
+        return !isCutsceneGameScene() || _CutscenesQueue.size() > 1 || _IsUnskippableCutscene;
     }
     
     return true;
 }
 
+bool PluginKingdomHeartsDays::isPauseMenuGameScene()
+{
+    return GameScene == gameScene_PauseMenu;
+}
+
+bool PluginKingdomHeartsDays::isWithdrawPauseScreenType()
+{
+    u8 pauseScreenType = nds->ARM7Read8(getAnyByCart(PAUSE_SCREEN_TYPE_ADDRESS_US, PAUSE_SCREEN_TYPE_ADDRESS_EU,
+                                                      PAUSE_SCREEN_TYPE_ADDRESS_JP, PAUSE_SCREEN_TYPE_ADDRESS_JP_REV1));
+    return (pauseScreenType & getAnyByCart(PAUSE_SCREEN_WITH_WITHDRAW_VALUE_US, PAUSE_SCREEN_WITH_WITHDRAW_VALUE_EU,
+                                           PAUSE_SCREEN_WITH_WITHDRAW_VALUE_JP, PAUSE_SCREEN_WITH_WITHDRAW_VALUE_JP_REV1)) != 0;
+}
+
+std::vector<std::string> PluginKingdomHeartsDays::gamePauseMenuButtonLabels()
+{
+    const Plugins::MenuStrings& strings = Plugins::menuStrings(cutsceneMenuLanguage());
+
+    if (_ConfirmingWithdraw) {
+        return { strings.yes, strings.no };
+    }
+
+    return { strings.cont, isWithdrawPauseScreenType() ? strings.withdraw : strings.skip };
+}
+
+std::string PluginKingdomHeartsDays::gamePauseMenuSubtitle()
+{
+    if (!_ConfirmingWithdraw) {
+        return "";
+    }
+
+    return Plugins::menuStrings(cutsceneMenuLanguage()).areYouSure;
+}
+
+void PluginKingdomHeartsDays::cancelWithdrawConfirmation()
+{
+    _ConfirmingWithdraw = false;
+    _GamePauseMenuSelection = 1; // leave "Withdraw" highlighted, matching what was just cancelled
+    if (refreshGamePauseMenuOverlayContent) refreshGamePauseMenuOverlayContent();
+}
+
+void PluginKingdomHeartsDays::onGamePauseMenuConfirmPressed()
+{
+    if (_ConfirmingWithdraw) {
+        if (GamePauseMenuSelection() == 1) { // "No": back to the normal Continue/Withdraw view
+            cancelWithdrawConfirmation();
+        }
+        return;
+    }
+
+    // Only confirming the "Withdraw" button (not "Continue") opens the confirmation screen.
+    if (GamePauseMenuSelection() != 1 || !isWithdrawPauseScreenType()) {
+        return;
+    }
+
+    _ConfirmingWithdraw = true;
+    _GamePauseMenuSelection = 1; // "No" pre-selected
+    if (refreshGamePauseMenuOverlayContent) refreshGamePauseMenuOverlayContent();
+}
+
+void PluginKingdomHeartsDays::onGamePauseMenuCancelPressed()
+{
+    // B backs out of the confirmation screen the same way selecting "No" does; it has no
+    // other effect on the normal Continue/Withdraw view.
+    if (_ConfirmingWithdraw) {
+        cancelWithdrawConfirmation();
+    }
+}
+
+void PluginKingdomHeartsDays::onGamePauseMenuOverlayHidden()
+{
+    _ConfirmingWithdraw = false;
+}
+
 std::filesystem::path PluginKingdomHeartsDays::patchReplacementCutsceneIfNeeded(CutsceneEntry* cutscene, std::filesystem::path folderPath) {
-    std::string filename = "hd" + std::string(cutscene->MmName) + ".mp4";
+    std::string filename = std::string(cutscene->MmName) + ".mp4";
     std::filesystem::path fullPath = folderPath / filename;
     if (!std::filesystem::exists(fullPath))
     {
         // TODO: KH Cutscene should be patched, if needed
-        if (strcmp(cutscene->MmName, "802_mm") == 0) {
+        if (strcmp(cutscene->MmName, "hd802_mm") == 0) {
             fullPath = folderPath / "DOP.mp4";
         }
-        if (strcmp(cutscene->MmName, "817_mm") == 0) {
+        if (strcmp(cutscene->MmName, "hd817_mm") == 0) {
             fullPath = folderPath / "hd817.mp4";
         }
-        if (strcmp(cutscene->MmName, "830_mm") == 0) {
+        if (strcmp(cutscene->MmName, "hd830_mm") == 0) {
             fullPath = folderPath / "hd830.mp4";
         }
-        if (strcmp(cutscene->MmName, "833_mm") == 0) {
+        if (strcmp(cutscene->MmName, "hd833_mm") == 0) {
             fullPath = folderPath / "hd833.mp4";
         }
-        if (strcmp(cutscene->MmName, "836_mm") == 0) {
+        if (strcmp(cutscene->MmName, "hd836_mm") == 0) {
             fullPath = folderPath / "hd836.mp4";
         }
-        if (strcmp(cutscene->MmName, "843_mm") == 0) {
+        if (strcmp(cutscene->MmName, "hd843_mm") == 0) {
             fullPath = folderPath / "DED.mp4";
         }
     }
@@ -2800,21 +3135,42 @@ std::filesystem::path PluginKingdomHeartsDays::patchReplacementCutsceneIfNeeded(
 }
 
 std::string PluginKingdomHeartsDays::replacementCutsceneFilePath(CutsceneEntry* cutscene) {
-    std::string filename = "hd" + std::string(cutscene->MmName) + ".mp4";
+    if (!HDCutscenesEnabled) {
+        return "";
+    }
+
+    std::string filename;
+    std::filesystem::path fullPath;
     std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
-    std::filesystem::path fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
-    if (std::filesystem::exists(fullPath)) {
-        return fullPath.u8string();
+
+    if ((cutscene->dsScreensState & 0x10000) == 0)
+    {
+        filename = std::string(cutscene->MmName) + ".mp4";
+        fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+
+        filename = "hd" + std::string(cutscene->DsName) + ".mp4";
+        fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+
+        filename = std::string(cutscene->MmName) + ".mp4";
+        fullPath = _assetsFolderPath / "cutscenes" / "dialogs" / filename;
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+
+        filename = "hd" + std::string(cutscene->DsName) + ".mp4";
+        fullPath = _assetsFolderPath / "cutscenes" / "dialogs" / filename;
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
     }
 
-    filename = "hd" + std::string(cutscene->DsName) + ".mp4";
-    fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
-    if (std::filesystem::exists(fullPath)) {
-        return fullPath.u8string();
-    }
-
-    /*
-    std::filesystem::path collectionPath = kingdomHeartsCollectionFolderPath();
+    std::filesystem::path collectionPath = KingdomHeartsHDCollection::path();
     if (!collectionPath.empty()) {
         std::filesystem::path newEpicFolderPath = collectionPath / "EPIC" / "Mare" / "MOVIE" / "Days" / "en";
         if (std::filesystem::exists(newEpicFolderPath)) {
@@ -2831,8 +3187,47 @@ std::string PluginKingdomHeartsDays::replacementCutsceneFilePath(CutsceneEntry* 
             }
         }
     }
-    */
 
+    if ((cutscene->dsScreensState & 0x10000) != 0)
+    {
+        filename = std::string(cutscene->MmName) + ".mp4";
+        fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+
+        filename = "hd" + std::string(cutscene->DsName) + ".mp4";
+        fullPath = _assetsFolderPath / "cutscenes" / "cinematics" / filename;
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+    }
+
+    return "";
+}
+
+int PluginKingdomHeartsDays::cutsceneMenuLanguage() {
+    return GameLanguageIndex;
+}
+
+std::string PluginKingdomHeartsDays::replacementCutsceneSubtitlesFilePath(CutsceneEntry* cutscene) {
+    if (!SubtitlesEnabled) {
+        return "";
+    }
+    std::filesystem::path subtitlesFolderPath = gameAssetsFolderPath() / "subtitles" /
+        std::filesystem::u8path(GameLanguage.code) / "cinematics";
+    std::filesystem::path fallbackSubtitlesFolderPath = gameAssetsFolderPath() / "subtitles" /
+        std::filesystem::u8path(Plugins::languages[0].code) / "cinematics";
+    for (const char* name : { cutscene->MmName, cutscene->DsName }) {
+        std::filesystem::path fullPath = subtitlesFolderPath / (std::string(name) + ".srt");
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+        fullPath = fallbackSubtitlesFolderPath / (std::string(name) + ".srt");
+        if (std::filesystem::exists(fullPath)) {
+            return fullPath.u8string();
+        }
+    }
     return "";
 }
 
@@ -2955,9 +3350,9 @@ std::string PluginKingdomHeartsDays::getBackgroundMusicName(u16 bgmId) {
 
 int PluginKingdomHeartsDays::delayBeforeStartReplacementBackgroundMusic(u16 bgmId) {
     // Delay patch only required with HD cutscene replacement
-    if (_RunningReplacementCutscene) {
+    if (_IsReplacementCutsceneRunning) {
         if (bgmId == 22 || bgmId == 39) {
-            if (CutsceneEntry* topCutscene = detectTopScreenMobiCutscene()) {
+            if (CutsceneEntry* topCutscene = detectTopScreenCutscene()) {
                 std::string cutsceneId(topCutscene->DsName);
                 if (bgmId == 22 && cutsceneId == "848") {
                     // Delay for "Musique pour la tristesse de Xion" during the "Xion's End" cutscene
@@ -2984,12 +3379,12 @@ void PluginKingdomHeartsDays::refreshMouseStatus() {
     }
 }
 
-std::string PluginKingdomHeartsDays::localizationFilePath(std::string language) {
-    std::string filename = language + ".ini";
+std::string PluginKingdomHeartsDays::localizationFilePath(std::string language, bool emptyIfFileNotFound) {
+    std::string filename = language + ".csv";
     std::string assetsRegionSubfolderName = assetsRegionSubfolder();
     std::filesystem::path _assetsFolderPath = gameAssetsFolderPath();
     std::filesystem::path fullPath = _assetsFolderPath / "localization" / assetsRegionSubfolderName / filename;
-    if (std::filesystem::exists(fullPath)) {
+    if (!emptyIfFileNotFound || std::filesystem::exists(fullPath)) {
         return fullPath.u8string();
     }
 
@@ -3067,7 +3462,7 @@ u32 PluginKingdomHeartsDays::getCurrentMap()
         Map = fullMap;
     }
 
-    if (Map == 128) { // cutscene; TODO: IDK if that still applies, or even if supporting that is still relevant
+    if (Map == 128) { // cutscene; TODO: KH IDK if that still applies, or even if supporting that is still relevant
         return priorMap;
     }
 

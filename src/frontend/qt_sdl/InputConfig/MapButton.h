@@ -25,6 +25,7 @@
 
 #include "Platform.h"
 #include "EmuInstance.h"
+#include "BindingName.h"
 
 class InputConfigDialog;
 
@@ -174,6 +175,7 @@ public:
         connect(this, &JoyMapButton::clicked, this, &JoyMapButton::onClick);
 
         timerID = 0;
+        mappingAtStart = 0;
     }
 
     ~JoyMapButton()
@@ -285,6 +287,45 @@ protected:
                 return;
             }
         }
+
+        // Try SDL's GameController API first (works when triggers are in the GC mapping).
+        SDL_GameController* gc = parentDialog->getController();
+        if (gc)
+        {
+            const SDL_GameControllerAxis triggers[] = {
+                SDL_CONTROLLER_AXIS_TRIGGERLEFT,
+                SDL_CONTROLLER_AXIS_TRIGGERRIGHT
+            };
+            for (SDL_GameControllerAxis axis : triggers)
+            {
+                if (SDL_GameControllerGetAxis(gc, axis) > 16384)
+                {
+                    *mapping = (oldmap & 0xFFFF) | 0x10000 | (2 << 20) | ((int)axis << 24);
+                    click();
+                    return;
+                }
+            }
+        }
+
+        // TODO: KH Marked for refactor
+        // Raw HID fallback for NSO SNES via CoreHID (GC descriptor has no trigger entries).
+        // ZL = report[1] bit 6 (0x40), ZR = report[2] bit 7 (0x80), confirmed empirically.
+        const melonDS::u8* hr = parentDialog->pollAndGetHidReport();
+        if (hr[0] == 0x3F)
+        {
+            if (hr[1] & 0x40)
+            {
+                *mapping = (oldmap & 0xFFFF) | 0x10000 | (2 << 20) | (SDL_CONTROLLER_AXIS_TRIGGERLEFT << 24);
+                click();
+                return;
+            }
+            if (hr[2] & 0x80)
+            {
+                *mapping = (oldmap & 0xFFFF) | 0x10000 | (2 << 20) | (SDL_CONTROLLER_AXIS_TRIGGERRIGHT << 24);
+                click();
+                return;
+            }
+        }
     }
 
     void timerEvent(QTimerEvent* event) override
@@ -302,6 +343,7 @@ private slots:
     {
         if (isChecked())
         {
+            mappingAtStart = *mapping;
             setText("[press button/axis]");
             timerID = startTimer(50);
 
@@ -325,60 +367,15 @@ private slots:
         {
             setText(mappingText());
             if (timerID) { killTimer(timerID); timerID = 0; }
+            if (*mapping != mappingAtStart && parentDialog)
+                parentDialog->notifyJoystickBindingChanged();
         }
     }
 
 private:
     QString mappingText()
     {
-        int id = *mapping;
-
-        if (id == -1) return "None";
-
-        bool hasbtn = ((id & 0xFFFF) != 0xFFFF);
-        QString str;
-
-        if (hasbtn)
-        {
-            if (id & 0x100)
-            {
-                int hatnum = ((id >> 4) & 0xF) + 1;
-
-                switch (id & 0xF)
-                {
-                case 0x1: str = "Hat %1 up"; break;
-                case 0x2: str = "Hat %1 right"; break;
-                case 0x4: str = "Hat %1 down"; break;
-                case 0x8: str = "Hat %1 left"; break;
-                }
-
-                str = str.arg(hatnum);
-            }
-            else
-            {
-                str = QString("Button %1").arg((id & 0xFFFF) + 1);
-            }
-        }
-        else
-        {
-            str = "";
-        }
-
-        if (id & 0x10000)
-        {
-            int axisnum = ((id >> 24) & 0xF) + 1;
-
-            if (hasbtn) str += " / ";
-
-            switch ((id >> 20) & 0xF)
-            {
-            case 0: str += QString("Axis %1 +").arg(axisnum); break;
-            case 1: str += QString("Axis %1 -").arg(axisnum); break;
-            case 2: str += QString("Trigger %1").arg(axisnum); break;
-            }
-        }
-
-        return str;
+        return JoyMappingName(*mapping);
     }
 
     InputConfigDialog* parentDialog;
@@ -387,6 +384,7 @@ private:
     bool isHotkey;
 
     int timerID;
+    int mappingAtStart;
     int axesRest[16];
 };
 

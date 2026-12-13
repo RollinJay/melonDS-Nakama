@@ -174,12 +174,19 @@ public:
     bool emuIsRunning();
     bool emuIsActive();
 
+    // Request opening the settings overlay from the UI thread (e.g. the Game Settings menu
+    // action). Picked up in run() so the same pause bookkeeping as the HK_OpenSettings hotkey runs.
+    void requestOpenSettings() { openSettingsRequested = true; }
+
     void initContext(int win);
     void deinitContext(int win);
     void borrowGL();
     void returnGL();
     void updateVideoSettings() { videoSettingsDirty = true; }
     void updateVideoRenderer() { videoSettingsDirty = true; lastVideoRenderer = -1; }
+
+    // frames to leave the screen blank for, after a replacement cutscene
+    std::atomic<int> screenBlankFrames {0};
 
     QWaitCondition glBorrowCond;
     QMutex glBorrowMutex;
@@ -198,6 +205,7 @@ signals:
     void autoScreenSizingChange(int sizing);
 
     void windowFullscreenToggle();
+    void windowSetDisplayMode(int mode, int width, int height);
 
     void swapScreensToggle();
     void screenEmphasisToggle();
@@ -220,13 +228,28 @@ signals:
     void windowUpdateBgmMusicVolume(quint8 volume);
     void windowStopAllBgm();
 
-    void windowStartVideo(QString videoFilePath);
+    void windowStartVideo(QString videoFilePath, QString subtitlesFilePath);
     void windowStopVideo();
     void windowPauseVideo();
     void windowUnpauseVideo();
 
+    void windowShowCutscenePauseMenu(int selection);
+    void windowUpdateCutscenePauseMenu(int selection);
+    void windowHideCutscenePauseMenu();
+    void windowPlayMenuSound(int kind);
+
+    void windowShowGamePauseMenu();
+    void windowHideGamePauseMenu();
+    void windowUpdateGamePauseMenu(int selection);
+    void windowRefreshGamePauseMenuContent();
+
+    void windowOpenSettings();
+    void windowCloseSettings();
+
 private:
     MainWindow* mainWindow = nullptr;
+
+    std::atomic<bool> openSettingsRequested {false};
 
     void handleMessages();
 
@@ -285,6 +308,8 @@ private:
     bool pluginShouldFastForward();
     void refreshPluginGameScene();
     void refreshPluginState();
+    void startReplacementCutscene(const std::string& videoPath, const std::string& subtitlesPath);
+    void resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded();
 
     int lastVideoRenderer = -1;
 

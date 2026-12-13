@@ -114,6 +114,8 @@ void EmuInstance::inputInit()
 
     joystick = nullptr;
     controller = nullptr;
+    hidDevice = nullptr;
+    memset(hidReport, 0, sizeof(hidReport));
     hasRumble = false;
     hasAccelerometer = false;
     hasGyroscope = false;
@@ -161,6 +163,12 @@ void EmuInstance::inputLoadConfig()
             const char* name = plugin->customKeyMappingNames[i];
             pluginKeyMapping[i] = getMapping(keycfg, "Keyboard.", name);
             pluginJoyMapping[i] = getMapping(joycfg, "Joystick.", name);
+
+            // melonMix's settings over the game open with Esc unless a key is set
+            if (std::strcmp(name, "HK_OpenSettings") == 0) {
+                if (pluginKeyMapping[i] == 0 || pluginKeyMapping[i] == -1)
+                    pluginKeyMapping[i] = Qt::Key_Escape;
+            }
         }
     }
 
@@ -296,9 +304,7 @@ void EmuInstance::openJoystick()
     joystick = SDL_JoystickOpen(joystickID);
 
     if (SDL_IsGameController(joystickID))
-    {
         controller = SDL_GameControllerOpen(joystickID);
-    }
 
     if (controller)
     {
@@ -314,6 +320,34 @@ void EmuInstance::openJoystick()
         {
             hasGyroscope = SDL_GameControllerSetSensorEnabled(controller, SDL_SENSOR_GYRO, SDL_TRUE) == 0;
         }
+
+        // TODO: KH Marked for refactor
+        // If the GC descriptor has no trigger mapping (CoreHID/Apple VID after device switch),
+        // open a raw HID channel to the Nintendo device for ZL/ZR detection.
+        SDL_GameControllerButtonBind trigBind =
+            SDL_GameControllerGetBindForAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+        if (trigBind.bindType == SDL_CONTROLLER_BINDTYPE_NONE)
+        {
+            if (hidDevice) { SDL_hid_close(hidDevice); hidDevice = nullptr; }
+            hidDevice = SDL_hid_open(0x057E, 0x2017, NULL);
+            if (hidDevice)
+            {
+                // Drain the initial wakeup report (byte-identical to ZL pressed).
+                // Without this drain hidReport[1] would stay 0x40 → persistent false ZL.
+                u8 drain[64];
+                SDL_hid_read_timeout(hidDevice, drain, sizeof(drain), 50);
+                if (SDL_hid_set_nonblocking(hidDevice, 1) != 0)
+                {
+                    SDL_hid_close(hidDevice);
+                    hidDevice = nullptr;
+                }
+                else
+                {
+                    while (SDL_hid_read(hidDevice, drain, sizeof(drain)) > 0) {}
+                }
+            }
+            memset(hidReport, 0, sizeof(hidReport));
+        }
     }
 }
 
@@ -326,12 +360,35 @@ void EmuInstance::closeJoystick()
         hasRumble = false;
         hasAccelerometer = false;
         hasGyroscope = false;
+        isRumbling = false;
     }
     if (joystick)
     {
         SDL_JoystickClose(joystick);
         joystick = nullptr;
     }
+    if (hidDevice)
+    {
+        SDL_hid_close(hidDevice);
+        hidDevice = nullptr;
+    }
+    memset(hidReport, 0, sizeof(hidReport));
+}
+
+// Mirrors the reopen logic in inputProcess() so callers outside the emulation loop (e.g. the
+// settings overlay, which pauses emulation) can keep the joystick alive after inputLoadConfig()
+// closes it. Drops a detached handle and (re)opens one if a device is available.
+void EmuInstance::ensureJoystickOpen()
+{
+    SDL_LockMutex(joyMutex.get());
+    if (joystick && !SDL_JoystickGetAttached(joystick))
+    {
+        SDL_JoystickClose(joystick);
+        joystick = nullptr;
+    }
+    if (!joystick && (SDL_NumJoysticks() > 0))
+        openJoystick();
+    SDL_UnlockMutex(joyMutex.get());
 }
 
 
@@ -491,12 +548,49 @@ Sint16 EmuInstance::joystickButtonDown(int val)
             break;
 
         case 2: // trigger
-            if (axisval > 0) return 1;
+        {
+            Sint16 trigval;
+            if (controller && (axisnum == SDL_CONTROLLER_AXIS_TRIGGERLEFT
+                            || axisnum == SDL_CONTROLLER_AXIS_TRIGGERRIGHT))
+                trigval = SDL_GameControllerGetAxis(controller, (SDL_GameControllerAxis)axisnum);
+            else
+                trigval = axisval;
+            if (trigval == 0 && hidReport[0] == 0x3F)
+            {
+                bool pressed = (axisnum == SDL_CONTROLLER_AXIS_TRIGGERLEFT)
+                    ? (hidReport[1] & 0x40) != 0
+                    : (hidReport[2] & 0x80) != 0;
+                if (pressed) trigval = 32767;
+            }
+            if (trigval > 16384) return 1;
             break;
+        }
         }
     }
 
     return 0;
+}
+
+// TODO: KH Marked for refactor
+void EmuInstance::pollHidReport()
+{
+    // hidDevice is opened/closed by openJoystick()/closeJoystick() (under joyMutex) and read here.
+    // This runs on both EmuThread (inputProcess, already holding joyMutex — the SDL mutex is
+    // recursive) and the UI thread (SettingsView::pollJoystick). Without this lock the device could
+    // be closed on one thread while SDL's HID run loop reads it on another, freeing memory mid-read
+    // and faulting on a thread where NDS::Current is null.
+    SDL_LockMutex(joyMutex.get());
+    if (hidDevice)
+    {
+        u8 buf[64];
+        int n;
+        while ((n = SDL_hid_read(hidDevice, buf, sizeof(buf))) != 0)
+        {
+            if (n < 0) { SDL_hid_close(hidDevice); hidDevice = nullptr; memset(hidReport, 0, sizeof(hidReport)); break; }
+            if (n >= 3 && buf[0] == 0x3F) memcpy(hidReport, buf, n);
+        }
+    }
+    SDL_UnlockMutex(joyMutex.get());
 }
 
 void EmuInstance::inputProcess()
@@ -516,6 +610,8 @@ void EmuInstance::inputProcess()
     {
         openJoystick();
     }
+
+    pollHidReport();
 
     joyInputMask = 0xFFF;
     joyTouchInputMask = 0xFFFF;

@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QAudioSink>
+#include <QScopedPointer>
 #include <QTimer>
 
 namespace melonMix {

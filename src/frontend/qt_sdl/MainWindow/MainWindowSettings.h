@@ -22,22 +22,26 @@
 #include <QMainWindow>
 #include <QStackedWidget>
 #include <QMediaPlayer>
-#include <QVideoWidget>
 #include <QAudioOutput>
 #include <QMediaDevices>
 #include <QAudioDevice>
-#include <QTimer>
+#include <QByteArray>
+#include <QIODevice>
+#include <QPushButton>
+#include <initializer_list>
 
 #include "Config.h"
+#include "CutsceneVideoView.h"
 
 class EmuInstance;
+class SettingsView;
 
 namespace melonMix {
 class AudioPlayer;
 }
 
-// The base of the main windows: the game's screen, with a plugin's replacement
-// cutscenes shown in its place, and the replacement background music.
+class MainWindowSettings;
+
 class MainWindowSettings : public QMainWindow
 {
     Q_OBJECT
@@ -45,6 +49,8 @@ class MainWindowSettings : public QMainWindow
 public:
     explicit MainWindowSettings(EmuInstance* inst, QWidget* parent);
     ~MainWindowSettings();
+
+    EmuInstance* getEmuInstance() { return emuInstance; }
 
 public slots:
     void asyncStartBgmMusic(quint16 bgmId, quint8 volume, bool bResumePos, quint32 delayAtStart, QString bgmMusicFilePath);
@@ -62,15 +68,30 @@ public slots:
 
     void updateBgmMusicVolume(quint8 ramVolume);
 
-    void asyncStartVideo(QString videoFilePath);
+    void asyncStartVideo(QString videoFilePath, QString subtitlesFilePath);
     void asyncStopVideo();
     void asyncPauseVideo();
     void asyncUnpauseVideo();
 
-    void startVideo(QString videoFilePath);
+    void startVideo(QString videoFilePath, QString subtitlesFilePath);
+    void cancelVideo(std::string error);
     void stopVideo();
     void pauseVideo();
     void unpauseVideo();
+    bool isVideoPlaying() const;
+    bool isVideoPaused() const;
+
+    void asyncShowCutscenePauseMenu(int selection);
+    void asyncUpdateCutscenePauseMenu(int selection);
+    void asyncHideCutscenePauseMenu();
+
+    void showCutscenePauseMenu(int selection);
+    void updateCutscenePauseMenu(int selection);
+    void hideCutscenePauseMenu();
+
+    // kind: 1 = enter, 2 = move (up/down), 3 = continue, 4 = select
+    void asyncPlayMenuSound(int kind);
+    void playCutsceneMenuSound(int kind);
 
 private slots:
     void onBgmFadeOutCompleted(melonMix::AudioPlayer* playerStopped);
@@ -78,8 +99,14 @@ private slots:
 
 protected:
     void onAudioOutputsChanged();
+    void keyPressEvent(QKeyEvent* event) override;
+
+    void createSettingsView();
 
     virtual void showGame() = 0;
+
+    SettingsView* settingsView = nullptr;
+    QWidget* m_previousWidget = nullptr;
 
 private:
     Config::Table& localCfg;
@@ -88,18 +115,29 @@ private:
     QScopedPointer<QMediaDevices> mediaDevices;
     QAudioDevice currentOutputDevice;
 
-    // made when they are first needed: most games never do
-    QVideoWidget* playerWidget = nullptr;
+    CutsceneVideoView* playerView = nullptr;
     QScopedPointer<QAudioOutput> playerAudioOutput;
-    QMediaPlayer* player = nullptr;
+    QScopedPointer<QMediaPlayer> player;
+    QScopedPointer<QIODevice> playerSourceDevice;
 
     QList<melonMix::AudioPlayer*> bgmPlayers;
     QScopedPointer<QTimer> delayedBgmStart;
     quint16 bgmToResumeId = 0;
     quint64 bgmToResumePosition = 0;
 
+    // Menu sound effects, indexed by sound kind 1..4 (slot 0 unused). We preload the
+    // decoded PCM and play it through a dedicated SDL audio device using the queue API.
+    // Qt Multimedia (QSoundEffect / QAudioSink) was unusable here: its Linux GStreamer
+    // backend either degrades the sound on repeated playback or churns GObjects (one
+    // "g_object_unref" critical per replay). SDL is already our audio backend and the
+    // clear+queue API restarts the clip cleanly with no object churn.
+    QByteArray m_sfxPcm[5];
+    unsigned int m_sfxAudioDevice = 0; // SDL_AudioDeviceID (0 = not open)
+
     void createMediaDevices();
     void createVideoPlayer();
+    void createMenuSounds();
+    bool m_sfxTried = false;
     qreal getBgmMusicVolume(quint8 ramVolume);
 };
 

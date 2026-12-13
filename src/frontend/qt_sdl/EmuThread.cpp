@@ -87,6 +87,7 @@ void EmuThread::attachWindow(MainWindow* window)
     connect(this, SIGNAL(windowEmuReset()), window, SLOT(onEmuReset()));
     connect(this, SIGNAL(autoScreenSizingChange(int)), window->panel, SLOT(onAutoScreenSizingChanged(int)));
     connect(this, SIGNAL(windowFullscreenToggle()), window, SLOT(onFullscreenToggled()));
+    connect(this, SIGNAL(windowSetDisplayMode(int,int,int)), window, SLOT(onSetDisplayMode(int,int,int)));
     connect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
     connect(this, SIGNAL(netplayGameStarted()), window, SLOT(onNetplayStarted()));
     connect(this, SIGNAL(netplayEnded(QString,bool)), window, SLOT(onNetplayEnded(QString)));
@@ -106,10 +107,24 @@ void EmuThread::attachWindow(MainWindow* window)
         connect(this, SIGNAL(windowUpdateBgmMusicVolume(quint8)), window, SLOT(asyncUpdateBgmMusicVolume(quint8)));
         connect(this, SIGNAL(windowStopAllBgm()), window, SLOT(asyncStopAllBgm()));
 
-        connect(this, SIGNAL(windowStartVideo(QString)), window, SLOT(asyncStartVideo(QString)));
+        connect(this, SIGNAL(windowStartVideo(QString,QString)), window, SLOT(asyncStartVideo(QString,QString)));
         connect(this, SIGNAL(windowStopVideo()), window, SLOT(asyncStopVideo()));
         connect(this, SIGNAL(windowPauseVideo()), window, SLOT(asyncPauseVideo()));
         connect(this, SIGNAL(windowUnpauseVideo()), window, SLOT(asyncUnpauseVideo()));
+
+        connect(this, SIGNAL(windowShowCutscenePauseMenu(int)), window, SLOT(asyncShowCutscenePauseMenu(int)));
+        connect(this, SIGNAL(windowUpdateCutscenePauseMenu(int)), window, SLOT(asyncUpdateCutscenePauseMenu(int)));
+        connect(this, SIGNAL(windowHideCutscenePauseMenu()), window, SLOT(asyncHideCutscenePauseMenu()));
+
+        connect(this, SIGNAL(windowPlayMenuSound(int)), window, SLOT(asyncPlayMenuSound(int)));
+
+        connect(this, SIGNAL(windowShowGamePauseMenu()), window, SLOT(onShowGamePauseMenu()));
+        connect(this, SIGNAL(windowUpdateGamePauseMenu(int)), window, SLOT(onUpdateGamePauseMenu(int)));
+        connect(this, SIGNAL(windowHideGamePauseMenu()), window, SLOT(onHideGamePauseMenu()));
+        connect(this, SIGNAL(windowRefreshGamePauseMenuContent()), window, SLOT(onRefreshGamePauseMenuContent()));
+
+        connect(this, SIGNAL(windowOpenSettings()), window, SLOT(onOpenSettingsOverlay()));
+        connect(this, SIGNAL(windowCloseSettings()), window, SLOT(onSettingsClosed()));
     }
 }
 
@@ -122,6 +137,7 @@ void EmuThread::detachWindow(MainWindow* window)
     disconnect(this, SIGNAL(windowEmuReset()), window, SLOT(onEmuReset()));
     disconnect(this, SIGNAL(autoScreenSizingChange(int)), window->panel, SLOT(onAutoScreenSizingChanged(int)));
     disconnect(this, SIGNAL(windowFullscreenToggle()), window, SLOT(onFullscreenToggled()));
+    disconnect(this, SIGNAL(windowSetDisplayMode(int,int,int)), window, SLOT(onSetDisplayMode(int,int,int)));
     disconnect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
     disconnect(this, SIGNAL(netplayGameStarted()), window, SLOT(onNetplayStarted()));
     disconnect(this, SIGNAL(netplayEnded(QString,bool)), window, SLOT(onNetplayEnded(QString)));
@@ -141,10 +157,24 @@ void EmuThread::detachWindow(MainWindow* window)
         disconnect(this, SIGNAL(windowUpdateBgmMusicVolume(quint8)), window, SLOT(asyncUpdateBgmMusicVolume(quint8)));
         disconnect(this, SIGNAL(windowStopAllBgm()), window, SLOT(asyncStopAllBgm()));
 
-        disconnect(this, SIGNAL(windowStartVideo(QString)), window, SLOT(asyncStartVideo(QString)));
+        disconnect(this, SIGNAL(windowStartVideo(QString,QString)), window, SLOT(asyncStartVideo(QString,QString)));
         disconnect(this, SIGNAL(windowStopVideo()), window, SLOT(asyncStopVideo()));
         disconnect(this, SIGNAL(windowPauseVideo()), window, SLOT(asyncPauseVideo()));
         disconnect(this, SIGNAL(windowUnpauseVideo()), window, SLOT(asyncUnpauseVideo()));
+
+        disconnect(this, SIGNAL(windowShowCutscenePauseMenu(int)), window, SLOT(asyncShowCutscenePauseMenu(int)));
+        disconnect(this, SIGNAL(windowUpdateCutscenePauseMenu(int)), window, SLOT(asyncUpdateCutscenePauseMenu(int)));
+        disconnect(this, SIGNAL(windowHideCutscenePauseMenu()), window, SLOT(asyncHideCutscenePauseMenu()));
+
+        disconnect(this, SIGNAL(windowPlayMenuSound(int)), window, SLOT(asyncPlayMenuSound(int)));
+
+        disconnect(this, SIGNAL(windowShowGamePauseMenu()), window, SLOT(onShowGamePauseMenu()));
+        disconnect(this, SIGNAL(windowUpdateGamePauseMenu(int)), window, SLOT(onUpdateGamePauseMenu(int)));
+        disconnect(this, SIGNAL(windowHideGamePauseMenu()), window, SLOT(onHideGamePauseMenu()));
+        disconnect(this, SIGNAL(windowRefreshGamePauseMenuContent()), window, SLOT(onRefreshGamePauseMenuContent()));
+
+        disconnect(this, SIGNAL(windowOpenSettings()), window, SLOT(onOpenSettingsOverlay()));
+        disconnect(this, SIGNAL(windowCloseSettings()), window, SLOT(onSettingsClosed()));
     }
 }
 
@@ -200,7 +230,10 @@ void EmuThread::run()
         if (emuInstance->instanceID == 0)
             MPInterface::Get().Process();
 
-        emuInstance->inputProcess();
+        // while a plugin's settings are open over the game, the keys are theirs
+        // (never in an online session, which has no plugin)
+        if (netSession || !emuInstance->settingsViewOpen)
+            emuInstance->inputProcess();
 
         if (netSession)
         {
@@ -216,6 +249,8 @@ void EmuThread::run()
             continue;
         }
 
+        if (!emuInstance->settingsViewOpen)
+        {
         updatePlugin();
 
         if (emuInstance->hotkeyPressed(HK_FrameLimitToggle)) emit windowLimitFPSChange();
@@ -228,6 +263,21 @@ void EmuThread::run()
 
         if (emuInstance->hotkeyPressed(HK_SwapScreens)) emit swapScreensToggle();
         if (emuInstance->hotkeyPressed(HK_SwapScreenEmphasis)) emit screenEmphasisToggle();
+
+        Plugins::Plugin* plugin = emuInstance->plugin;
+        if (!plugin->isStock() && plugin->isReady())
+        {
+            int openSettingsIndex = plugin->customKeyIndexByName("HK_OpenSettings");
+            if (openSettingsIndex != -1 && (emuInstance->pluginPressed(openSettingsIndex) || openSettingsRequested.exchange(false)))
+            {
+                if (plugin->shouldOpenKHExtendedSettings())
+                {
+                    emuInstance->settingsViewOpen = true;
+                    emit windowOpenSettings();
+                }
+            }
+        }
+        }
 
         if (emuStatus == emuStatus_Running || emuStatus == emuStatus_FrameStep)
         {
@@ -309,8 +359,12 @@ void EmuThread::run()
                 updateRenderer();
 
                 videoSettingsDirty = false;
+                screenBlankFrames = 3;
                 emuInstance->renderLock.unlock();
             }
+
+            if (emuInstance->settingsViewOpen)
+                emuInstance->plugin->applyGameSettingsKeepAliveToInputMask(&emuInstance->inputMask);
 
             // process input and hotkeys
             emuInstance->nds->SetKeyMask(emuInstance->inputMask);
@@ -520,6 +574,9 @@ void EmuThread::run()
             if (!emuInstance->plugin->isStock())
                 refreshPluginState();
         }
+
+        if (screenBlankFrames > 0)
+            screenBlankFrames--;
 
         handleMessages();
 
@@ -812,6 +869,53 @@ void EmuThread::updatePlugin()
     Plugins::Plugin* plugin = emuInstance->plugin;
     plugin->setNds(nds);
 
+    if (plugin->startReplacementCutscene == nullptr)
+    {
+        // what the plugin asks of the window: cutscenes and their pause menu, the game's own
+        plugin->startReplacementCutscene = [this](const std::string& videoPath, const std::string& subtitlesPath) {
+            startReplacementCutscene(videoPath, subtitlesPath);
+        };
+        plugin->showCutscenePauseMenuOverlay = [this](int selection) {
+            emit windowPauseVideo();
+            emit windowShowCutscenePauseMenu(selection);
+        };
+        plugin->updateCutscenePauseMenuOverlaySelection = [this](int selection) {
+            emit windowUpdateCutscenePauseMenu(selection);
+        };
+        plugin->hideCutscenePauseMenuOverlay = [this]() {
+            emit windowUnpauseVideo();
+            emit windowHideCutscenePauseMenu();
+        };
+        plugin->stopReplacementCutsceneAndResumeEmulator = [this]() {
+            emit windowStopVideo();
+            emuStatus = emuStatus_Running;
+        };
+        plugin->resumeHiddenEmulatorAfterReplacementCutsceneStopped = [this]() {
+            emuStatus = emuStatus_Running;
+        };
+        plugin->pauseEmulatorAfterIngamePrerenderedCutsceneEndedBeforeReplacementCutscene = [this]() {
+            emuStatus = emuStatus_Paused;
+        };
+        plugin->resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded = [this]() {
+            resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded();
+        };
+        plugin->postMessageToOsd = [this](const std::string& message) {
+            emuInstance->osdAddMessage(0, "%s", message.c_str());
+        };
+        plugin->showGamePauseMenuOverlay = [this]() {
+            emit windowShowGamePauseMenu();
+        };
+        plugin->hideGamePauseMenuOverlay = [this]() {
+            emit windowHideGamePauseMenu();
+        };
+        plugin->updateGamePauseMenuOverlaySelection = [this](int selection) {
+            emit windowUpdateGamePauseMenu(selection);
+        };
+        plugin->refreshGamePauseMenuOverlayContent = [this]() {
+            emit windowRefreshGamePauseMenuContent();
+        };
+    }
+
     if (plugin->shouldStartPlugin)
     {
         plugin->shouldStartPlugin = false;
@@ -820,8 +924,14 @@ void EmuThread::updatePlugin()
         emit windowStopAllBgm();
         emuInstance->inputLoadConfig();
 
-        if (!plugin->isStock() && plugin->shouldStartInFullscreen())
-            emit windowFullscreenToggle();
+        // the window as the plugin's settings ask (0 = fullscreen, 1 = borderless,
+        // 2 = windowed at its size; -1 = as it is)
+        if (!plugin->isStock())
+        {
+            Plugins::StartupWindowConfig windowConfig = plugin->startupWindowConfig();
+            if (windowConfig.mode >= 0)
+                emit windowSetDisplayMode(windowConfig.mode, windowConfig.width, windowConfig.height);
+        }
     }
     if (plugin->shouldInvalidateConfigs)
         emuInstance->loadPluginConfigs();
@@ -872,7 +982,7 @@ bool EmuThread::pluginTogglePause()
 
 bool EmuThread::pluginShouldFastForward()
 {
-    return emuInstance->plugin->ShouldTerminateIngameCutscene() && emuInstance->plugin->RunningReplacementCutscene();
+    return emuInstance->plugin->IsIngamePrerenderedCutsceneRunning() && emuInstance->plugin->IsReplacementCutsceneRunning();
 }
 
 void EmuThread::refreshPluginGameScene()
@@ -881,6 +991,54 @@ void EmuThread::refreshPluginGameScene()
     if (updated && SHOW_GAME_SCENE)
     {
         emuInstance->osdAddMessage(0, emuInstance->plugin->getGameSceneName());
+    }
+}
+
+void EmuThread::startReplacementCutscene(const std::string& videoPath, const std::string& subtitlesPath)
+{
+    // disabling fast-foward, otherwise it will affect the cutscenes
+    emuInstance->setVSyncGL(true);
+
+    emuStatus = emuStatus_Paused;
+    QString filePath = QString::fromUtf8(videoPath.c_str());
+    QString subtitlesFilePath = QString::fromUtf8(subtitlesPath.c_str());
+    emit windowStartVideo(filePath, subtitlesFilePath);
+
+    emuStatus = emuStatus_Running;
+
+    // enable mute fast mode
+    emuInstance->audioVolume = 0;
+
+    emuInstance->targetFPS = 1000.0;
+
+    int newVideoRenderer = renderer3D_Software;
+
+    emuInstance->renderLock.lock();
+    if (videoRenderer != newVideoRenderer) {
+        videoRenderer = newVideoRenderer;
+        updateRenderer();
+        screenBlankFrames = 3;
+    }
+    emuInstance->renderLock.unlock();
+}
+
+void EmuThread::resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded()
+{
+    emuStatus = emuStatus_Running;
+
+    // disable mute fast mode
+    Config::Table& globalCfg = emuInstance->getGlobalConfig();
+
+    auto& instcfg = emuInstance->getLocalConfig();
+    emuInstance->audioVolume = instcfg.GetInt("Audio.Volume");
+
+    emuInstance->targetFPS = globalCfg.GetDouble("TargetFPS");
+
+    int newVideoRenderer = globalCfg.GetInt("3D.Renderer");
+
+    if (videoRenderer != newVideoRenderer) {
+        videoRenderer = newVideoRenderer;
+        videoSettingsDirty = true;
     }
 }
 
@@ -943,84 +1101,8 @@ void EmuThread::refreshPluginState()
     }
 
 
-    if (emuInstance->plugin->ShouldStopReplacementCutscene()) {
-        emit windowStopVideo();
-    }
-
-    if (emuInstance->plugin->ShouldPauseReplacementCutscene()) {
-        emit windowPauseVideo();
-    }
-
-    if (emuInstance->plugin->ShouldUnpauseReplacementCutscene()) {
-        emit windowUnpauseVideo();
-    }
-
-    if (emuInstance->plugin->ShouldReturnToGameAfterCutscene()) {
-        emuStatus = emuStatus_Running;
-        disableInvisibleFastMode = true;
-    }
-
-    if (emuInstance->plugin->ShouldUnmuteAfterCutscene()) {
-        emuStatus = emuStatus_Running;
-        disableInvisibleFastMode = true;
-    }
-
-
-    if (emuInstance->plugin->ShouldTerminateIngameCutscene()) {
-        enableInvisibleFastMode = true;
-    }
-
-    if (emuInstance->plugin->ShouldStartReplacementCutscene()) {
-        auto cutscene = emuInstance->plugin->CurrentCutscene();
-        if (cutscene != nullptr) {
-            std::string path = emuInstance->plugin->replacementCutsceneFilePath(cutscene);
-            if (path != "") {
-                // disabling fast-foward, otherwise it will affect the cutscenes
-                emuInstance->setVSyncGL(true);
-
-                emuStatus = emuStatus_Paused;
-                QString filePath = QString::fromUtf8(path.c_str());
-                emit windowStartVideo(filePath);
-            }
-        }
-    }
-
-    if (emuInstance->plugin->StartedReplacementCutscene()) {
-        emuStatus = emuStatus_Running;
-        enableInvisibleFastMode = true;
-    }
-
-    if (emuInstance->plugin->StoppedIngameCutscene()) {
-        emuStatus = emuStatus_Paused;
-    }
-
-    if (enableInvisibleFastMode)
-    {
-        emuInstance->audioVolume = 0;
-
-        emuInstance->targetFPS = 1000.0;
-
-        int newVideoRenderer = renderer3D_Software;
-
-        emuInstance->renderLock.lock();
-        if (videoRenderer != newVideoRenderer) {
-            videoRenderer = newVideoRenderer;
-            updateRenderer();
-        }
-        emuInstance->renderLock.unlock();
-    }
-    if (disableInvisibleFastMode)
-    {
-        Config::Table& globalCfg = emuInstance->getGlobalConfig();
-
-        auto& instcfg = emuInstance->getLocalConfig();
-        emuInstance->audioVolume = instcfg.GetInt("Audio.Volume");
-
-        emuInstance->targetFPS = globalCfg.GetDouble("TargetFPS");
-
-        videoRenderer = globalCfg.GetInt("3D.Renderer");
-
-        videoSettingsDirty = true;
+    if (int menuSound = emuInstance->plugin->CutsceneMenuSoundToPlay()) {
+        emit windowPlayMenuSound(menuSound);
     }
 }
 
@@ -1369,8 +1451,10 @@ void EmuThread::netplayBegin(std::shared_ptr<NetplayStartRequest> req)
     // (see EmuThread::run()). What it plays stops, until the game does it again.
     if (!emuInstance->plugin->isStock())
     {
+        if (emuInstance->settingsViewOpen)
+            emit windowCloseSettings();
         emit windowStopAllBgm();
-        if (emuInstance->plugin->RunningReplacementCutscene())
+        if (emuInstance->plugin->IsReplacementCutsceneRunning())
             emit windowStopVideo();
     }
     if (emuInstance->isPluginRumbling)
