@@ -210,11 +210,32 @@ bool P2PLink::Begin(const Options& opt, Mode mode, std::string& error)
     StunIndex = 0;
     StunResolved = false;
 
-    if (!Socket.Open(opt.LocalPort, error))
+    // In a friends' room the players only know each other's addresses in the
+    // room: the program that runs it takes the packets there, and no other
+    // address is ever given out.
+    RoomProgram = {};
+    InRoom = false;
+    for (const std::string& name : opt.StunServers)
+    {
+        if (name.rfind("room:", 0) != 0)
+            continue;
+        const std::string prefix = "room:127.0.0.1:";
+        const int port = name.rfind(prefix, 0) == 0 ? atoi(name.c_str() + prefix.size()) : 0;
+        if (port < 1 || port > 65535 || mode != Mode::Signaled)
+        {
+            error = "The room's connection is not ready. Try again.";
+            return false;
+        }
+        InRoom = true;
+        RoomProgram.Port = (u16)port;
+        NetAddress::ParseIP("127.0.0.1", RoomProgram.IP);
+    }
+
+    if (!Socket.Open(opt.LocalPort, error, InRoom))
     {
         // a port someone forwarded may be taken (a second instance on this
         // computer): any port still works for hole punching
-        if (opt.LocalPort == 0 || mode == Mode::Host || !Socket.Open(0, error))
+        if (opt.LocalPort == 0 || mode == Mode::Host || !Socket.Open(0, error, InRoom))
             return false;
     }
 
@@ -437,6 +458,11 @@ void P2PLink::Run()
     if (mode == Mode::Signaled)
     {
         std::vector<NetAddress> addrs;
+        if (InRoom)
+        {
+            addrs.push_back(RoomProgram);
+            stunNames.clear();
+        }
         for (const std::string& name : stunNames)
         {
             NetAddress a;
@@ -549,7 +575,7 @@ void P2PLink::Dispatch(const u8* data, int len, const NetAddress& from)
                     ip ^= kStunCookie;
                 }
                 NetAddress mapped {ip, port};
-                Local.push_back({"srflx", mapped.IPString(), mapped.Port});
+                Local.push_back({InRoom ? "host" : "srflx", mapped.IPString(), mapped.Port});
                 FinishGathering();
                 return;
             }
@@ -724,10 +750,22 @@ void P2PLink::FinishGathering()
 
     u16 port = Socket.LocalPort();
     std::vector<P2PCandidate> cands;
-    for (u32 ip : LocalIPv4Addresses())
-        cands.push_back({"host", NetAddress{ip, port}.IPString(), port});
+    if (InRoom)
+    {
+        if (Local.empty())
+        {
+            Fail("The room's connection is not ready. Try again.");
+            return;
+        }
+        Socket.UseRoom(RoomProgram);
+    }
+    else
+    {
+        for (u32 ip : LocalIPv4Addresses())
+            cands.push_back({"host", NetAddress{ip, port}.IPString(), port});
+    }
     for (const P2PCandidate& c : Local)
-        cands.push_back(c);    // srflx
+        cands.push_back(c);    // srflx, or the room's
 
     // unique
     std::vector<P2PCandidate> unique;

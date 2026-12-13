@@ -163,9 +163,9 @@ current game at the bottom.
 
 ### Through a server
 
-1. Settings...: enter the server's address, port (usually 7350) and key, as
-   the server's operator gives them. Pick an online name and, if you like, a
-   region.
+1. Servers and matchmaking...: choose a server, add one by the address and
+   key its operator gives you, or take it from a file they gave you (From a
+   file...). In Settings..., pick an online name.
 2. Connect. melonDS opens the channel of the game you loaded. The list on
    the left shows the other channels and how many players are in each;
    double-click one to join it (to play in a channel, its game must be the
@@ -174,7 +174,10 @@ current game at the bottom.
    - *Looking to play* tells the others in the channel you want a game.
    - Select a player and click *Challenge* (or double-click the player). They
      have 30 seconds to accept. The challenger hosts.
-   - *Quick match* asks the server's matchmaker for an opponent who has the
+   - *Quick match* looks for players in your region first, then in the
+     nearby ones, then worldwide (20 seconds each, unless the server says
+     otherwise); see [Servers and matchmaking](#servers-and-matchmaking). It
+     asks the server's matchmaker for an opponent who has the
      same game (the same online identity): another melonDS asking for a
      quick match, or a player looking for a match of that game in Nakama
      Matchmaker's launcher. While it searches, the channel shows you as
@@ -302,9 +305,7 @@ game you had loaded before comes back, paused.
 
 | Setting | Meaning |
 |---|---|
-| Server address, port, key, TLS | The Nakama server to connect to. |
 | Online name | Your name in channels and in a game's chat (your firmware nickname if empty). Your console also uses it as its nickname, which games show to the other players; the DS keeps only its first 10 characters. |
-| Region | Shown next to your name, so players can pick nearby opponents. |
 | STUN servers | Servers that tell your computer its public address (comma separated). |
 | UDP port | The port melonDS prefers for games; it only matters to players who forward it and to direct hosts. |
 | Input delay | Automatic, or a number of frames. The host's applies to both players. |
@@ -315,11 +316,64 @@ With `--netplay-config`, the server, and the online name and STUN servers
 when the profile names them, are the launcher's for that run
 ([From a launcher](#from-a-launcher)).
 
+### Servers and matchmaking
+
+*Servers and matchmaking...* lists the servers you can play on, with their
+regions and pings. melonDS ships no official server;
+`online/servers.example.json` shows how a build can ship some. The server of
+an older version's settings becomes the first one of the list. Your account
+is separate on each server. Below the list are the matchmaking settings:
+
+- **Your region** comes from your computer's time zone unless you choose one.
+  The channel shows it next to your name.
+- **Look for players**: your region first, then nearby, then worldwide; or
+  *Open*, worldwide from the start.
+
+A player of the launcher, or of an older melonDS, has no region: quick match
+finds them when it reaches the worldwide stage. The list and these settings
+are in the folder `netplay` of melonDS's configuration.
+
+### Playing with friends without a server
+
+*Play with friends...*, also under System > Multiplayer, opens a room: a
+private server on the host's computer, which friends enter with a code. It
+needs no set-up and works while other servers are down. As a *lobby* the game
+starts as soon as a friend comes; as a *temporary server* it is in the
+server list until the host closes it. Both players need the same ROM.
+
+Others in a room see a made-up IP address for you, a new one for every match.
+*Hide my IP address in rooms* is on unless you turn it off: everything then
+goes through other computers, so nobody can find your real address, but matches
+have more delay. With friends you trust, all turn it off to connect directly.
+Hidden players go through a relay at Cloudflare that everyone shares; a
+community that plays a lot can have its own, free, with *Your community's own
+relay...* (a Cloudflare account and one API token). Its rooms, and the guests
+in them, then use it. Setting it up again asks whether to remove the old key
+that the relay no longer uses.
+Give the code only to people you trust. [What a room is and how it works](https://github.com/RollinJay/IkemenGo-Nakama/blob/main/nakama/room/README.md).
+
+### Hosting a server
+
+*Host a server...*, also under System > Multiplayer > Host an online
+server..., runs a server on your computer: Nakama and a PostgreSQL database
+of its own, which it can download (Linux, Windows and macOS on 64-bit
+processors), with the game channels and the matchmaking by region. The server
+runs until you stop it or close melonDS.
+
+For players elsewhere, forward the server's TCP port (7350 by default) on
+your router to your computer and enter your public address. Then *Copy for
+players* copies the address and key, and *Save a file for players...* writes
+a file that they open with *From a file...*. Use *Play on it here* to play on
+it yourself. The connection to the server is not encrypted unless a proxy in
+front of it adds TLS.
+
 ## Running a server
 
 `src/net/rollback/server/` holds the channel module (`melonds_channel.lua`,
 under the MIT license in `LICENSE` there, not melonDS's GPL), a configuration
-example and the setup steps (README.md). A server needs
+example and the setup steps (README.md). melonDS can run a server by itself
+([Hosting a server](#hosting-a-server)); this section is about setting one up
+by hand. A server needs
 Nakama and PostgreSQL, and only TCP port 7350 open to the players.
 [Nakama Matchmaker](https://github.com/RollinJay/Nakama-Matchmaker) can also
 run one for a community of players (its `docs/hosting.md`); its DS servers
@@ -349,7 +403,8 @@ have the channel module.
   exactly). The main window's renderer settings apply again afterwards.
 - **No DS Download Play, no Wi-Fi Connection, no GBA slot accessories, no
   microphone**: the session's consoles only reach each other.
-- **No relay.** When both players are behind strict NATs (symmetric NAT, or
+- **No relay**, except in a [friends' room](#playing-with-friends-without-a-server).
+  Elsewhere, when both players are behind strict NATs (symmetric NAT, or
   some carrier-grade NATs), hole punching fails after about 20 seconds with
   "Could not open a connection to the other player". A relay (TURN) server
   would be needed; none is implemented.
@@ -489,9 +544,12 @@ with the same identity therefore pass the session's protocol and ROM checks.
 
 ### Quick match through the matchmaker
 
-Quick match adds a Nakama matchmaker ticket that is exactly the one Nakama
-Matchmaker's launcher adds for a two-player DS game (its `docs/protocol.md`,
-"Matchmaking"), so that both find each other:
+Quick match adds a Nakama matchmaker ticket like the one Nakama Matchmaker's
+launcher adds for a two-player DS game (its `docs/protocol.md`,
+"Matchmaking"), so that both find each other. A player with a region adds up
+to three, one after the other (own region, nearby regions, worldwide), which
+also carry the terms of their stage
+(`src/frontend/qt_sdl/netplay-servers/README.md`):
 
 | Field | Value |
 |---|---|

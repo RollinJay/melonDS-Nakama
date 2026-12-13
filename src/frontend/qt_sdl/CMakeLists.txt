@@ -21,6 +21,31 @@ set(SOURCES_QT_SDL
     InputConfig/InputConfigDialog.cpp
     InputConfig/MapButton.h
     InputConfig/resources/ds.qrc
+    localization/ExportResult.h
+    localization/FileEntry.h
+    localization/FileSystemDialog.cpp
+    localization/FileSystemDialog.h
+    localization/LocUtils.cpp
+    localization/LocUtils.h
+    localization/Worker.cpp
+    localization/Worker.h
+    MainWindow/MainWindowSettings.cpp
+    MainWindow/CutsceneVideoView.cpp
+    MainWindow/PauseMenuOverlay.cpp
+    MainWindow/PauseMenuOverlay.h
+    MainWindow/InnerShadowPainter.cpp
+    MainWindow/InnerShadowPainter.h
+    MainWindow/SettingsView.cpp
+    MainWindow/SettingsView.h
+    MainWindow/SettingsLocale.cpp
+    MainWindow/SettingsLocale.h
+    MainWindow/resources/ds.qrc
+    MainWindow/AudioSource.cpp
+    MainWindow/AudioSourceWav.cpp
+    MainWindow/AudioSourceFlac.cpp
+    MainWindow/AudioPlayer.cpp
+    MainWindow/AudioWavParser.cpp
+    PluginSettingsDialog.cpp
     VideoSettingsDialog.cpp
     CameraSettingsDialog.cpp
     AudioSettingsDialog.cpp
@@ -63,16 +88,20 @@ set(SOURCES_QT_SDL
     NakamaClient.cpp
     NetplayLauncher.cpp
     NetplayOnlineDialog.cpp
+
+    plugins/PluginJoystick.cpp
+
+    LuaMain.cpp
 )
 
 option(USE_QT6 "Use Qt 6 instead of Qt 5" ON)
 
 if (USE_QT6)
-    find_package(Qt6 COMPONENTS Core Gui Widgets Network Multimedia OpenGL OpenGLWidgets Svg REQUIRED)
-    set(QT_LINK_LIBS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::OpenGL Qt6::OpenGLWidgets)
+    find_package(Qt6 COMPONENTS Core Gui Widgets Network Multimedia MultimediaWidgets OpenGL OpenGLWidgets Svg REQUIRED)
+    set(QT_LINK_LIBS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::OpenGL Qt6::OpenGLWidgets)
 else()
-    find_package(Qt5 COMPONENTS Core Gui Widgets Network Multimedia Svg REQUIRED)
-    set(QT_LINK_LIBS Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network Qt5::Multimedia)
+    find_package(Qt5 COMPONENTS Core Gui Widgets Network Multimedia MultimediaWidgets Svg REQUIRED)
+    set(QT_LINK_LIBS Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network Qt5::Multimedia Qt5::MultimediaWidgets)
 endif()
 
 set(CMAKE_AUTOMOC ON)
@@ -81,6 +110,7 @@ set(CMAKE_AUTORCC ON)
 
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
+find_package(Lua 5.3 REQUIRED)
 
 if (BUILD_STATIC)
     list(APPEND PKG_CONFIG_EXECUTABLE "--static")
@@ -103,6 +133,25 @@ add_subdirectory("../../net"
 target_link_libraries(melonDS PRIVATE net-utils)
 # online rollback netplay (src/net/rollback)
 target_link_libraries(melonDS PRIVATE rollback-netplay)
+# the server list, the matchmaking by region and the hosting of a server,
+# shared with the mGBA fork
+set(NETPLAY_SERVERS_QT Qt5)
+if (USE_QT6)
+    set(NETPLAY_SERVERS_QT Qt6)
+endif()
+add_subdirectory(netplay-servers EXCLUDE_FROM_ALL)
+target_link_libraries(melonDS PRIVATE netplay-servers-ui)
+if (EXISTS "${CMAKE_SOURCE_DIR}/online/servers.json")
+    # the official servers, for a build that ships some (online/servers.example.json)
+    if (APPLE)
+        target_sources(melonDS PRIVATE "${CMAKE_SOURCE_DIR}/online/servers.json")
+        set_source_files_properties("${CMAKE_SOURCE_DIR}/online/servers.json" PROPERTIES MACOSX_PACKAGE_LOCATION Resources/online)
+    elseif (WIN32)
+        install(FILES "${CMAKE_SOURCE_DIR}/online/servers.json" DESTINATION ${CMAKE_INSTALL_BINDIR}/online)
+    else()
+        install(FILES "${CMAKE_SOURCE_DIR}/online/servers.json" DESTINATION ${CMAKE_INSTALL_DATADIR}/melonDS/online)
+    endif()
+endif()
 
 if (WIN32)
     target_link_libraries(melonDS PUBLIC opengl32)
@@ -188,7 +237,10 @@ endif()
 
 target_include_directories(melonDS PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins")
+
+target_include_directories(melonDS PRIVATE ${LUA_INCLUDE_DIR})
 
 if (USE_QT6)
     target_include_directories(melonDS PUBLIC ${Qt6Gui_PRIVATE_INCLUDE_DIRS})
@@ -197,9 +249,11 @@ else()
 endif()
 target_link_libraries(melonDS PRIVATE core)
 target_link_libraries(melonDS PRIVATE PkgConfig::SDL2 PkgConfig::LibArchive PkgConfig::Zstd PkgConfig::Faad)
-target_link_libraries(melonDS PRIVATE ${QT_LINK_LIBS} ${CMAKE_DL_LIBS})
+target_link_libraries(melonDS PRIVATE ${QT_LINK_LIBS} ${CMAKE_DL_LIBS} ${LUA_LIBRARIES})
 
 if (WIN32)
+    option(QT_DEPLOY_FFMPEG "Bundle ffmpeg with the app on Windows" ON)
+
     option(PORTABLE "Make a portable build that looks for its configuration in the current directory" ON)
 
     if (PORTABLE)
@@ -284,4 +338,14 @@ if (ENABLE_OGLRENDERER)
     target_compile_definitions(melonDS PUBLIC OGLRENDERER_ENABLED)
     target_compile_definitions(melonDS PUBLIC MELONDS_GL_HEADER=${MELONDS_GL_HEADER})
     target_compile_definitions(core PUBLIC MELONDS_GL_HEADER=${MELONDS_GL_HEADER})
+endif()
+
+option(ENABLE_AUDIO_FLAC "Enable audio flac format" ON)
+if (ENABLE_AUDIO_FLAC)
+    pkg_check_modules(FLAC REQUIRED IMPORTED_TARGET flac)
+
+    target_compile_definitions(melonDS PUBLIC AUDIO_FLAC_ENABLED)
+
+    target_include_directories(melonDS PRIVATE ${FLAC_INCLUDE_DIRS})
+    target_link_libraries(melonDS PRIVATE PkgConfig::FLAC)
 endif()

@@ -53,9 +53,38 @@ jobs:
           configurePreset: release-mac-${{ matrix.arch }}
           buildPreset: release-mac-${{ matrix.arch }}
           configurePresetAdditionalArgs: "['-DMELONDS_EMBED_BUILD_INFO=ON']"
+      - name: Check out the IKEMEN GO fork, whose nakama-room makes the friends' rooms
+        uses: actions/checkout@v6
+        with:
+          repository: RollinJay/IkemenGo-Nakama
+          path: ikemen-go
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Build nakama-room
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p room
+          # Until the fork's default branch has it, the package goes without: its rooms
+          # then say that the program is missing
+          if [ -d ikemen-go/nakama/room ]; then
+            out="$PWD/room"
+            cd ikemen-go/nakama/room
+            # -mod=mod: the sums of the modules that only Windows builds with are not in
+            # go.sum; Go's checksum database checks them
+            CGO_ENABLED=0 GOARCH=${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }} go build -mod=mod -trimpath -o "$out/" ./cmd/nakama-room
+          else
+            echo "::warning::The IKEMEN GO fork has no nakama/room: no friends' rooms in this build"
+          fi
       - name: Compress app bundle
         shell: bash
         run: |
+          if [ -f room/nakama-room ]; then
+            cp room/nakama-room build/release-mac-${{ matrix.arch }}/melonDS.app/Contents/MacOS/
+            codesign -f -s - --deep build/release-mac-${{ matrix.arch }}/melonDS.app
+          fi
           cd build/release-mac-${{ matrix.arch }}
           zip -r -y ../../macOS-${{ matrix.arch }}.zip melonDS.app
       - name: Upload artifact
@@ -97,7 +126,10 @@ jobs:
           lipo {x86_64,arm64}/melonDS.app/Contents/MacOS/melonDS -create -output melonDS
           cp -a arm64/melonDS.app melonDS.app
           cp melonDS melonDS.app/Contents/MacOS/melonDS
-          codesign -s - --deep melonDS.app
+          if [ -f arm64/melonDS.app/Contents/MacOS/nakama-room ]; then
+            lipo {x86_64,arm64}/melonDS.app/Contents/MacOS/nakama-room -create -output melonDS.app/Contents/MacOS/nakama-room
+          fi
+          codesign -f -s - --deep melonDS.app
           zip -r -y macOS-universal.zip melonDS.app
       - name: Upload artifact
         uses: actions/upload-artifact@v7

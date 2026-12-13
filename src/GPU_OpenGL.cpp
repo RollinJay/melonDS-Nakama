@@ -33,21 +33,23 @@ using Platform::LogLevel;
 #include "OpenGL_shaders/CaptureDownscaleFS.h"
 
 
-GLRenderer::GLRenderer(melonDS::NDS& nds, bool compute)
+GLRenderer::GLRenderer(melonDS::NDS& nds, Plugins::Plugin* plugin, bool compute)
     : Renderer(nds.GPU)
 {
+    GamePlugin = plugin;
+
     AuxInputBuffer[0] = new u16[256 * 256];
     AuxInputBuffer[1] = new u16[256 * 192];
 
-    Rend2D_A = std::make_unique<GLRenderer2D>(GPU.GPU2D_A, *this);
-    Rend2D_B = std::make_unique<GLRenderer2D>(GPU.GPU2D_B, *this);
+    Rend2D_A = std::make_unique<GLRenderer2D>(GPU.GPU2D_A, plugin, 1, *this);
+    Rend2D_B = std::make_unique<GLRenderer2D>(GPU.GPU2D_B, plugin, 2, *this);
 
     // TODO, eventually: figure out a nicer way to support different 3D renderers?
     IsCompute = compute;
     if (IsCompute)
-        Rend3D = std::make_unique<ComputeRenderer3D>(GPU.GPU3D, *this);
+        Rend3D = std::make_unique<ComputeRenderer3D>(GPU.GPU3D, plugin, *this);
     else
-        Rend3D = std::make_unique<GLRenderer3D>(GPU.GPU3D, *this);
+        Rend3D = std::make_unique<GLRenderer3D>(GPU.GPU3D, plugin, *this);
 
     ScaleFactor = 0;
 }
@@ -66,8 +68,11 @@ bool GLRenderer::Init()
 
     // compile shaders
 
+    const char* kFinalPassFS_Custom = GamePlugin == nullptr ? nullptr : GamePlugin->gpuOpenGL_FinalPassFS();
+    const char* kFinalPassFS_Final = kFinalPassFS_Custom == nullptr ? kFinalPassFS : kFinalPassFS_Custom;
+
     if (!OpenGL::CompileVertexFragmentProgram(FPShader,
-                                              kFinalPassVS, kFinalPassFS,
+                                              kFinalPassVS, kFinalPassFS_Final,
                                               "2DFinalPassShader",
                                               {{"vPosition", 0}},
                                               {{"oTopColor", 0}, {"oBottomColor", 1}}))
@@ -208,6 +213,10 @@ bool GLRenderer::Init()
 
     uniloc = glGetUniformBlockIndex(FPShader, "ubFinalPassConfig");
     glUniformBlockBinding(FPShader, uniloc, 30);
+
+    if (GamePlugin != nullptr) {
+        GamePlugin->gpuOpenGL_FinalPassFS_initVariables(FPShader);
+    }
 
 
     glUseProgram(CaptureShader);
@@ -556,6 +565,10 @@ void GLRenderer::RenderScreen(int ystart, int yend)
     else
     {
         glUseProgram(FPShader);
+
+        if (GamePlugin != nullptr) {
+            GamePlugin->gpuOpenGL_FinalPassFS_updateVariables(FPShader);
+        }
 
         FinalPassConfig.uScaleFactor = ScaleFactor;
         FinalPassConfig.uDispModeA = (DispCntA >> 16) & 0x3;

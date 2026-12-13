@@ -103,9 +103,11 @@ void SetupDefaultTexParams(GLuint tex)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 }
 
-GLRenderer3D::GLRenderer3D(melonDS::GPU3D& gpu3D, GLRenderer& parent) noexcept :
-    Renderer3D(gpu3D), Parent(parent), Texcache(gpu3D.GPU, TexcacheOpenGLLoader(false))
+GLRenderer3D::GLRenderer3D(melonDS::GPU3D& gpu3D, Plugins::Plugin* plugin, GLRenderer& parent) noexcept :
+    Renderer3D(gpu3D), Parent(parent), Texcache(gpu3D.GPU, plugin, TexcacheOpenGLLoader(false))
 {
+    GamePlugin = plugin;
+
     ClearBitmap[0] = new u32[256*256];
     ClearBitmap[1] = new u32[256*256];
 
@@ -494,10 +496,29 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
     GLuint curtexid = 0;
     u32 curtexlayer = (u32)-1;
 
+    const bool changesPolygons = GamePlugin && GamePlugin->changesPolygons();
+
     for (int i = 0; i < npolys; i++)
     {
         RendererPolygon* rp = &polygons[i];
         Polygon* poly = rp->PolyData;
+        u32* polyVptr = vptr;
+
+        // a plugin may have shapes that move the polygon's vertices
+        s32 scaledPositions[10][2];
+        bool changed = false;
+        if (changesPolygons)
+        {
+            for (u32 j = 0; j < poly->NumVertices; j++)
+            {
+                const Vertex* vtx = poly->Vertices[j];
+                for (int k = 0; k < 2; k++)
+                    scaledPositions[j][k] = (ScaleFactor > 1) ? ((vtx->HiresPosition[k] * ScaleFactor) >> 4) : vtx->FinalPosition[k];
+            }
+            changed = GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, poly);
+        }
+        // (the center vertex would have to move too)
+        bool betterPolygons = BetterPolygons && !changed;
 
         rp->IndicesOffset = iidx;
         rp->NumIndices = 0;
@@ -630,7 +651,7 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         {
             rp->PrimType = GL_TRIANGLES;
 
-            if (!BetterPolygons)
+            if (!betterPolygons)
             {
                 // regular triangle-splitting
 
@@ -767,6 +788,18 @@ void GLRenderer3D::BuildPolygons(GLRenderer3D::RendererPolygon* polygons, int np
         IndexBuffer[eidx++] = vidx_cur;
         IndexBuffer[eidx++] = vidx_first;
         rp->NumEdgeIndices += 2;
+
+        if (changed)
+        {
+            // the position is the first of the 7 words of a vertex
+            for (u32* v = polyVptr; v < vptr; v += 7)
+            {
+                int j = (v - polyVptr) / 7;
+                s32 x = std::clamp(scaledPositions[j][0], 0, 256*ScaleFactor);
+                s32 y = std::clamp(scaledPositions[j][1], 0, 192*ScaleFactor);
+                *v = x | (y << 16);
+            }
+        }
     }
 
     NumVertices = vidx;

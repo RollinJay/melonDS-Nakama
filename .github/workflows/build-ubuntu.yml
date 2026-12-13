@@ -37,7 +37,8 @@ jobs:
       run: |
         sudo apt update
         sudo apt install --allow-downgrades cmake ninja-build extra-cmake-modules libpcap0.8-dev libsdl2-dev libenet-dev \
-          qt6-{base,base-private,multimedia}-dev qt6-wayland libqt6svg6-dev libarchive-dev libzstd-dev libfuse2 libfaad-dev
+          qt6-{base,base-private,multimedia}-dev qt6-wayland libqt6svg6-dev libarchive-dev libzstd-dev libfuse2 libfaad-dev \
+          liblua5.4-dev libflac-dev
     - name: Configure
       run: cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DMELONDS_EMBED_BUILD_INFO=ON
     - name: Build
@@ -48,6 +49,31 @@ jobs:
       with:
         name: melonDS-ubuntu-${{ matrix.arch.name }}
         path: AppDir/usr/bin/melonDS
+    - name: Check out the IKEMEN GO fork, whose nakama-room makes the friends' rooms
+      uses: actions/checkout@v6
+      with:
+        repository: RollinJay/IkemenGo-Nakama
+        path: ikemen-go
+    - uses: actions/setup-go@v7
+      with:
+        go-version: '1.27.x'
+        cache: false
+    - name: Build nakama-room
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p room
+        # Until the fork's default branch has it, the package goes without: its rooms
+        # then say that the program is missing
+        if [ -d ikemen-go/nakama/room ]; then
+          out="$PWD/room"
+          cd ikemen-go/nakama/room
+          # -mod=mod: the sums of the modules that only Windows builds with are not in
+          # go.sum; Go's checksum database checks them
+          CGO_ENABLED=0 go build -mod=mod -trimpath -o "$out/" ./cmd/nakama-room
+        else
+          echo "::warning::The IKEMEN GO fork has no nakama/room: no friends' rooms in this build"
+        fi
     - name: Fetch AppImage tools
       run: |
         wget https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.arch.name }}.AppImage
@@ -59,6 +85,8 @@ jobs:
         EXTRA_QT_PLUGINS: waylandcompositor
         QMAKE: /usr/lib/qt6/bin/qmake
       run: |
+        # In libexec, which linuxdeploy leaves alone: it is a static program
+        if [ -f room/nakama-room ]; then install -D -m 755 room/nakama-room AppDir/usr/libexec/nakama-room; fi
         ./linuxdeploy-${{ matrix.arch.name }}.AppImage --appdir AppDir --plugin qt --output appimage
     - uses: actions/upload-artifact@v7
       with:

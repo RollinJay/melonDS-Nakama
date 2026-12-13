@@ -38,10 +38,12 @@ using Platform::LogLevel;
 
 
 
-GLRenderer2D::GLRenderer2D(melonDS::GPU2D& gpu2D, GLRenderer& parent)
+GLRenderer2D::GLRenderer2D(melonDS::GPU2D& gpu2D, Plugins::Plugin* plugin, int screenIndex, GLRenderer& parent)
     : Renderer2D(gpu2D), Parent(parent)
 {
+    GamePlugin = plugin;
     ScaleFactor = 0;
+    ScreenIndex = screenIndex;
 }
 
 #define glDefaultTexParams(target) \
@@ -77,8 +79,11 @@ bool GLRenderer2D::InitShaders()
                                               {{"oColor", 0}, {"oFlags", 1}}))
         return false;
 
+    const char* k2DCompositorFS_Custom = (GamePlugin == nullptr) ? nullptr : GamePlugin->gpuOpenGL_2DCompositorFS();
+    const char* k2DCompositorFS_Final = k2DCompositorFS_Custom == nullptr ? k2DCompositorFS : k2DCompositorFS_Custom;
+
     if (!OpenGL::CompileVertexFragmentProgram(CompositorShader,
-                                              k2DCompositorVS, k2DCompositorFS,
+                                              k2DCompositorVS, k2DCompositorFS_Final,
                                               "2DCompositorShader",
                                               {{"vPosition", 0}},
                                               {{"oColor", 0}}))
@@ -154,6 +159,10 @@ bool GLRenderer2D::InitShaders()
     glUniformBlockBinding(CompositorShader, uniloc, 23);
 
     CompositorScaleULoc = glGetUniformLocation(CompositorShader, "uScaleFactor");
+
+    if (GamePlugin != nullptr) {
+        GamePlugin->gpuOpenGL_2DCompositorFS_initVariables(ScreenIndex, CompositorShader);
+    }
 
     // generate mosaic lookup texture
 
@@ -630,7 +639,7 @@ void GLRenderer2D::UpdateAndRender(int line)
         if ((cfg.Type == 1 || cfg.Type == 3) && (cfg.PalOffset > 0))
         {
             u32 pal = cfg.PalOffset - 1;
-            if (bgExtPalDirty.CheckRange(pal, pal + 16))
+            if (bgExtPalDirty.CheckRange(pal, 16))
                 layer_pre_dirty |= (1 << layer);
         }
         else if (cfg.Type <= 4)
@@ -1788,6 +1797,10 @@ void GLRenderer2D::RenderScreen(int ystart, int yend)
     }
 
     glUseProgram(CompositorShader);
+
+    if (GamePlugin != nullptr) {
+        GamePlugin->gpuOpenGL_2DCompositorFS_updateVariables(ScreenIndex, CompositorShader);
+    }
 
     glBindBufferBase(GL_UNIFORM_BUFFER, 20, LayerConfigUBO);
     glBindBufferBase(GL_UNIFORM_BUFFER, 22, ScanlineConfigUBO);

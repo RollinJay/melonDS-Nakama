@@ -27,6 +27,7 @@
 #include "EmuInstance.h"
 
 static constexpr int keypad_num = 12;
+static constexpr int touchscreen_num = 4;
 
 static constexpr std::initializer_list<int> hk_addons =
 {
@@ -94,6 +95,13 @@ static constexpr std::initializer_list<const char*> hk_general_labels =
 
 static_assert(hk_general.size() == hk_general_labels.size());
 
+static constexpr std::initializer_list<const char*> ds_touch_key_labels =
+{
+    "Touch Left",
+    "Touch Right",
+    "Touch Up",
+    "Touch Down"
+};
 
 namespace Ui { class InputConfigDialog; }
 class InputConfigDialog;
@@ -107,7 +115,11 @@ public:
     ~InputConfigDialog();
 
     SDL_Joystick* getJoystick();
+    SDL_GameController* getController();
     std::shared_ptr<SDL_mutex> getJoyMutex();
+    const melonDS::u8* pollAndGetHidReport();
+
+    void notifyJoystickBindingChanged();
 
     static InputConfigDialog* currentDlg;
     static InputConfigDialog* openDlg(QWidget* parent)
@@ -135,11 +147,15 @@ private slots:
     void on_btnJoyMapSwitch_clicked();
     void on_cbxJoystick_currentIndexChanged(int id);
 
+    void on_cbAutoMapJoysticksForGame_stateChanged(int state);
+
 private:
     void populatePage(QWidget* page,
-        const std::initializer_list<const char*>& labels,
+        std::vector<const char*> labels,
         int* keymap, int* joymap);
     void setupKeypadPage();
+    void setupAddonsPage();
+    void setupTouchScreenPage();
 
     Ui::InputConfigDialog* ui;
 
@@ -148,7 +164,12 @@ private:
     int keypadKeyMap[12], keypadJoyMap[12];
     int addonsKeyMap[hk_addons.size()], addonsJoyMap[hk_addons.size()];
     int hkGeneralKeyMap[hk_general.size()], hkGeneralJoyMap[hk_general.size()];
+    int pluginKeyMap[PLUGIN_ADDON_KEYS_ARRAY_SIZE_LIMIT], pluginJoyMap[PLUGIN_ADDON_KEYS_ARRAY_SIZE_LIMIT];
+    int touchScreenKeyMap[4], touchScreenJoyMap[4];
     int joystickID;
+    bool enableAutomaticJoystickMappingForGame = false;
+    bool originalJoystickDefaultsApplied = false;
+    bool joystickBindingModified = false;
 };
 
 

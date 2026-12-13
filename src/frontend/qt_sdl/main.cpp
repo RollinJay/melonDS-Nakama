@@ -36,6 +36,7 @@
 #include <QVector>
 #include <QCommandLineParser>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QStandardPaths>
 #include <QTimer>
 #ifndef _WIN32
@@ -481,6 +482,11 @@ int main(int argc, char** argv)
 
     // http://stackoverflow.com/questions/14543333/joystick-wont-work-using-sdl
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+
+#ifdef SDL_HINT_JOYSTICK_HIDAPI_NINTENDO_CLASSIC
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_NINTENDO_CLASSIC, "1");
+#endif
 
     SDL_SetHint(SDL_HINT_APP_NAME, "melonDS");
 
@@ -541,6 +547,15 @@ int main(int argc, char** argv)
     setMPInterface(MPInterface_Local);
 
     NetInit();
+
+    auto loadFont = [](const char* path) {
+        if (QFontDatabase::addApplicationFont(path) == -1)
+            printf("Failed to load font: %s\n", path);
+    };
+    loadFont(":/ds/KHMenu.ttf");
+    loadFont(":/ds/KHGummi.ttf");
+    loadFont(":/ds/ComicHearts.otf");
+    loadFont(":/ds/KH-SOGEI.TTF");
 
     createEmuInstance();
 

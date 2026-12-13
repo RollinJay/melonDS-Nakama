@@ -30,9 +30,10 @@
 namespace melonDS
 {
 
-ComputeRenderer3D::ComputeRenderer3D(melonDS::GPU3D& gpu3D, GLRenderer& parent)
-    : Renderer3D(gpu3D), Parent(parent), Texcache(gpu3D.GPU, TexcacheOpenGLLoader(true))
+ComputeRenderer3D::ComputeRenderer3D(melonDS::GPU3D& gpu3D, Plugins::Plugin* plugin, GLRenderer& parent)
+    : Renderer3D(gpu3D), Parent(parent), Texcache(gpu3D.GPU, plugin, TexcacheOpenGLLoader(true))
 {
+    GamePlugin = plugin;
     ScaleFactor = 0;
     HiresCoordinates = false;
 }
@@ -856,6 +857,13 @@ void ComputeRenderer3D::RenderFrame()
                 scaledPositions[i][0] = polygon->Vertices[i]->FinalPosition[0] * ScaleFactor;
                 scaledPositions[i][1] = polygon->Vertices[i]->FinalPosition[1] * ScaleFactor;
             }
+        }
+
+        if (GamePlugin && GamePlugin->changesPolygons())
+            GamePlugin->gpuOpenGL_applyChangesToPolygon(ScaleFactor, scaledPositions, polygon);
+
+        for (int i = 0; i < polygon->NumVertices; i++)
+        {
             ytop = std::min(scaledPositions[i][1], ytop);
             ybot = std::max(scaledPositions[i][1], ybot);
         }

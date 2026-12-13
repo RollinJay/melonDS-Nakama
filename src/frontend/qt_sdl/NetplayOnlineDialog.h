@@ -30,6 +30,7 @@
 
 #include "NakamaClient.h"
 #include "NetplayLauncher.h"
+#include "netplay-servers/MatchSearch.h"
 
 class QCheckBox;
 class QLabel;
@@ -40,6 +41,11 @@ class QTextBrowser;
 class QTreeWidget;
 class QTimer;
 class EmuInstance;
+
+namespace NetplayServers
+{
+class ServerList;
+}
 
 namespace melonDS::RollbackNet
 {
@@ -67,6 +73,13 @@ public:
     // them (nor get the end of a session that the thread posts as it stops).
     static void closeDlg(EmuInstance* inst);
 
+    // The servers to play on and the matchmaking settings; the first call makes it.
+    static NetplayServers::ServerList* serverList(EmuInstance* inst);
+    // The window that runs a server on this computer.
+    static void hostServer(QWidget* parent, EmuInstance* inst);
+    // The window of the rooms: servers for friends, without any other server.
+    void playWithFriends();
+
     explicit NetplayOnlineDialog(QWidget* parent, EmuInstance* inst);
     ~NetplayOnlineDialog() override;
 
@@ -91,7 +104,11 @@ public:
 
 private slots:
     void onConnectClicked();
+    void onServersClicked();
     void onSettingsClicked();
+    void showServer();
+    void warnOfDelay();
+    void playInRoom(bool lobby);
     void onDirectClicked();
     void onConnectionChanged(bool connected, QString error);
     void onMatchJoined(QString matchID);
@@ -180,6 +197,7 @@ private:
     // widgets
     QLabel* serverLabel;
     QPushButton* connectButton;
+    QPushButton* serversButton;
     QPushButton* settingsButton;
     QPushButton* directButton;
     QWidget* channelsWidget;
@@ -194,6 +212,7 @@ private:
     QPushButton* challengeButton;
     QPushButton* quickButton;
     QLabel* sessionLabel;
+    QLabel* slowLabel;
     QPushButton* leaveButton;
     QTimer* channelRefresh;
 
@@ -211,6 +230,8 @@ private:
 
     // quick match
     bool quickMatching = false;
+    NetplayServers::MatchSearch quickSearch;
+    int quickCount = 0;
     bool quickAtStart = false;      // once connected (--netplay-quick)
     bool startedOnline = false;     // --netplay-online
     QString quickIdentity;

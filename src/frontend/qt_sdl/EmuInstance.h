@@ -29,6 +29,14 @@
 #include "Config.h"
 #include "SaveManager.h"
 
+#include <atomic>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "plugins/Plugin.h"
+
 const int kMaxWindows = 4;
 
 enum
@@ -144,6 +152,7 @@ public:
 
     static const char* buttonNames[12];
     static const char* hotkeyNames[HK_MAX];
+    static const char* touchButtonNames[4];
 
     void inputInit();
     void inputDeInit();
@@ -156,8 +165,27 @@ public:
 
     void setJoystick(int id);
     int getJoystickID() { return joystickID; }
+    int getJoystickUniqueIdById(int id);
     SDL_Joystick* getJoystick() { return joystick; }
+    void ensureJoystickOpen();  // close a detached handle and (re)open one if available; thread-safe
+    int getJoyMapping(int index) const { return joyMapping[index]; }
+    int getHotkeyKey(int hk) const { return hkKeyMapping[hk]; }
+    int getPluginKey(int hk) const { return pluginKeyMapping[hk]; }
+    SDL_GameController* getController() { return controller; }
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
+    const melonDS::u8* getHidReport() const { return hidReport; }
+    void pollHidReport();
+
+    std::vector<int> heldKeys;
+
+    // the loaded game's plugin (PluginDefault if it has none of its own): never null
+    Plugins::Plugin* plugin = nullptr;
+    // asks the emulation thread to load the game's plugin again
+    std::atomic<bool> pluginReloadRequested {false};
+
+    void loadPlugin(melonDS::u32 gameCode);
+    void loadPluginConfigs();
+    std::atomic<bool> settingsViewOpen {false};
 
     void touchScreen(int x, int y);
     void releaseScreen();
@@ -255,7 +283,6 @@ private:
 
     void openJoystick();
     void closeJoystick();
-    bool joystickButtonDown(int val);
 
     void inputProcess();
 
@@ -263,10 +290,14 @@ private:
     bool hotkeyPressed(int id)  { return hotkeyPress   & (1<<id); }
     bool hotkeyReleased(int id) { return hotkeyRelease & (1<<id); }
 
+    bool pluginPressed(int id)  { return pluginPress   & (1<<id); }
+
     void loadRTCData();
     void saveRTCData();
     void setDateTime();
     void syncRTC();
+
+    std::string ndsSaveFilePath();
 
     bool deleting;
 
@@ -312,6 +343,11 @@ public:
     bool fastForwardToggled;
     bool slowmoToggled;
     bool doAudioSync;
+
+    melonDS::u32 getInputMask(){return inputMask;}
+    Sint16 joystickButtonDown(int val);
+    void setAudioVolume(int vol) { audioVolume = vol; }
+    void applyAudioSettings() { audioUpdateSettings(); }
 private:
 
     std::unique_ptr<melonDS::Savestate> backupState;
@@ -363,14 +399,28 @@ private:
     int joyMapping[12];
     int hkKeyMapping[HK_MAX];
     int hkJoyMapping[HK_MAX];
+    int pluginKeyMapping[PLUGIN_ADDON_KEYS_ARRAY_SIZE_LIMIT];
+    int pluginJoyMapping[PLUGIN_ADDON_KEYS_ARRAY_SIZE_LIMIT];
+    int touchKeyMapping[4];
+    int touchJoyMapping[4];
+
+    // Every plugin loaded so far: the renderer and the window may still use the
+    // previous one for a while. They are only few, and small.
+    std::vector<std::unique_ptr<Plugins::Plugin>> plugins;
+    // key and joystick mappings chosen by the plugin ("Joystick.A", ...), which
+    // go before those of the configuration and are not saved to it
+    std::map<std::string, int> pluginMappings;
 
     int joystickID;
     SDL_Joystick* joystick;
     SDL_GameController* controller;
+    SDL_hid_device* hidDevice = nullptr;
+    melonDS::u8 hidReport[64];
     bool hasAccelerometer = false;
     bool hasGyroscope = false;
     bool hasRumble = false;
     bool isRumbling = false;
+    bool isPluginRumbling = false; // started by the plugin, not by the game
 
     static std::shared_ptr<SDL_mutex> joyMutexGlobal;
     std::shared_ptr<SDL_mutex> joyMutex;
@@ -380,7 +430,14 @@ private:
     melonDS::u32 hotkeyMask, lastHotkeyMask;
     melonDS::u32 hotkeyPress, hotkeyRelease;
 
+    melonDS::u32 keyPluginMask, joyPluginMask;
+    melonDS::u32 pluginMask, lastPluginMask;
+    melonDS::u32 pluginPress, pluginRelease;
+    melonDS::u32 keyTouchInputMask, joyTouchInputMask;
+
     melonDS::u32 inputMask;
+    melonDS::u32 touchInputMask;
+    melonDS::u32 pluginInputMask;
 
     bool isTouching;
     melonDS::u16 touchX, touchY;

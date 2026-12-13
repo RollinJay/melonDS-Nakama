@@ -27,6 +27,7 @@
 #include <string>
 #include <utility>
 #include <fstream>
+#include <filesystem>
 
 #include <QDateTime>
 
@@ -49,6 +50,7 @@
 #include "main.h"
 #include "NetplayOnlineDialog.h"
 
+#include "plugins/PluginManager.h"
 #include "NDSCart/CartSD.h"
 
 using std::make_unique;
@@ -132,6 +134,7 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 
     net.RegisterInstance(instanceID);
 
+    loadPlugin(0);
     emuThread = new EmuThread(this);
 
     numWindows = 0;
@@ -772,6 +775,8 @@ bool EmuInstance::loadState(const std::string& filename)
 
     savestateLoaded = true;
 
+    plugin->onLoadState();
+
     return true;
 }
 
@@ -1408,7 +1413,7 @@ void EmuInstance::reset()
     if ((cartType != -1) && ndsSave)
     {
         std::string oldsave = ndsSave->GetPath();
-        std::string newsave = getAssetPath(false, localCfg.GetString("SaveFilePath"), ".sav");
+        std::string newsave = ndsSaveFilePath();
         newsave += instanceFileSuffix();
         if (oldsave != newsave)
             ndsSave->SetPath(newsave, false);
@@ -1877,6 +1882,16 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         return false;
     }
 
+    u32 gamecode = 0;
+    if (filelen >= sizeof(NDSHeader))
+    {
+        NDSHeader header {};
+        memcpy(&header, filedata.get(), sizeof(header));
+        gamecode = header.GameCodeAsU32();
+    }
+    if (plugin->getGameCode() != gamecode)
+        loadPlugin(gamecode);
+
     ndsSave = nullptr;
 
     baseROMDir = basepath;
@@ -1886,7 +1901,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
     u32 savelen = 0;
     std::unique_ptr<u8[]> savedata = nullptr;
 
-    std::string savname = getAssetPath(false, localCfg.GetString("SaveFilePath"), ".sav");
+    std::string savname = ndsSaveFilePath();
     std::string origsav = savname;
     savname += instanceFileSuffix();
 
@@ -1969,6 +1984,9 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
             changeCart = true;
         }
     }
+
+    plugin->setNds(nds);
+    plugin->onLoadROM();
 
     cartType = 0;
     ndsSave = std::make_unique<SaveManager>(savname);
@@ -2245,6 +2263,79 @@ void EmuInstance::romIcon(const u8 (&data)[512], const u16 (&palette)[16], u32 (
             }
         }
     }
+}
+
+void EmuInstance::loadPlugin(u32 gameCode)
+{
+    bool wasStock = plugin == nullptr || plugin->isStock();
+
+    Plugins::Plugin* newPlugin = Plugins::PluginManager::load(gameCode);
+    newPlugin->setNds(nds);
+    newPlugin->muteBGMs = instanceID > 0;
+    // nothing to prepare when neither the game nor the one before has a plugin of its own
+    newPlugin->shouldStartPlugin = !(wasStock && newPlugin->isStock());
+
+    plugins.emplace_back(newPlugin);
+    plugin = newPlugin;
+    pluginReloadRequested = false;
+
+    loadPluginConfigs();
+
+    SDL_LockMutex(joyMutex.get());
+    pluginMappings.clear();
+    plugin->overrideConfigs(
+        [this](const std::string& path, bool value) { globalCfg.SetBool(path, value); },
+        [this](const std::string& path, int value)
+        {
+            for (const char* device : {"Joystick.", "Keyboard."})
+            {
+                if (path.rfind(std::string("Instance0.") + device, 0) == 0)
+                {
+                    // the player's own mappings are left alone
+                    if (instanceID == 0)
+                        pluginMappings[device + path.substr(path.rfind('.') + 1)] = value;
+                    return;
+                }
+            }
+            globalCfg.SetInt(path, value);
+        },
+        [this](const std::string& path, std::string value) { globalCfg.SetString(path, value); });
+    SDL_UnlockMutex(joyMutex.get());
+}
+
+void EmuInstance::loadPluginConfigs()
+{
+    // Asking for a value that is not in the configuration adds it there: don't,
+    // for the games without a plugin
+    bool hasConfig = !plugin->isStock() || Config::HasKey(plugin->tomlUniqueIdentifier());
+
+    plugin->loadConfigs(
+        [=](const std::string& path) { return hasConfig && globalCfg.GetBool(path); },
+        [=](const std::string& path) { return hasConfig ? globalCfg.GetInt(path) : 0; },
+        [=](const std::string& path) { return hasConfig ? globalCfg.GetString(path) : std::string(); });
+    plugin->shouldInvalidateConfigs = false;
+}
+
+std::string EmuInstance::ndsSaveFilePath()
+{
+    std::string ogSavname = getAssetPath(false, localCfg.GetString("SaveFilePath"), ".sav");
+    std::string savname = plugin->saveFilePath();
+    if (savname.empty())
+    {
+        return ogSavname;
+    }
+    if (!Platform::FileExists(savname) && Platform::FileExists(ogSavname))
+    {
+        try
+        {
+            std::filesystem::copy_file(ogSavname, savname);
+        }
+        catch (std::filesystem::filesystem_error& e)
+        {
+            savname = ogSavname;
+        }
+    }
+    return savname;
 }
 
 #define SEQ_FLIPV(i) ((i & 0b1000000000000000) >> 15)

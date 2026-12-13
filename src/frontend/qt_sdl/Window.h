@@ -37,13 +37,15 @@
 #include "Config.h"
 #include "MPInterface.h"
 
+#include "MainWindow/MainWindowSettings.h"
 
 class EmuInstance;
 class EmuThread;
+class LuaConsoleDialog;
 
 const int kMaxRecentROMs = 10;
 
-class MainWindow : public QMainWindow
+class MainWindow : public MainWindowSettings
 {
     Q_OBJECT
 
@@ -53,6 +55,9 @@ public:
 
     EmuInstance* getEmuInstance() { return emuInstance; }
     Config::Table& getWindowConfig() { return windowCfg; }
+
+    LuaConsoleDialog* getLuaDialog() { return luaDialog; }
+
     int getWindowID() { return windowID; }
 
     bool winHasMenu() { return hasMenu; }
@@ -60,6 +65,9 @@ public:
     void saveEnabled(bool enabled);
 
     void toggleFullscreen();
+    // mode: 0 = fullscreen (exclusive), 1 = borderless windowed, 2 = windowed.
+    // width/height (when > 0) size the window in windowed mode.
+    void setFullscreenMode(int mode, int width = 0, int height = 0);
 
     bool hasOpenGL() { return hasOGL; }
     GL::Context* getOGLContext();
@@ -102,6 +110,8 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
+    void showGame();
+
 signals:
     void screenLayoutChange();
 
@@ -115,7 +125,9 @@ private slots:
     void onInsertGBACart();
     void onInsertGBAAddon();
     void onEjectGBACart();
+    void onLuaSaveState(const QString& filename);
     void onSaveState();
+    void onLuaLoadState(const QString& filename);
     void onLoadState();
     void onUndoStateLoad();
     void onImportSavefile();
@@ -126,6 +138,7 @@ private slots:
     void onStop();
     void onFrameStep();
     void onOpenPowerManagement();
+    void onOpenLuaScript();
     void onOpenDateTime();
     void onDateTimeDialogFinished(int res);
     void onEnableCheats(bool checked);
@@ -138,6 +151,8 @@ private slots:
     void onLANStartHost();
     void onLANStartClient();
     void onOnlinePlay();
+    void onPlayFriends();
+    void onHostServer();
     void onNetplayStarted();
     void onNetplayEnded(QString reason);
     void onNPStartHost();
@@ -148,6 +163,7 @@ private slots:
     void onEmuSettingsDialogFinished(int res);
     void onOpenInputConfig();
     void onInputConfigFinished(int res);
+    void onOpenPluginSettings();
     void onOpenVideoSettings();
     void onOpenCameraSettings();
     void onCameraSettingsFinished(int res);
@@ -180,6 +196,9 @@ private slots:
     void onChangeLimitFramerate(bool checked);
     void onChangeAudioSync(bool checked);
 
+    void onOpenFilesystemMenu();
+    void onFilesystemMenuFinished(int res);
+
     void onTitleUpdate(QString title);
 
     void onEmuStart();
@@ -187,10 +206,24 @@ private slots:
     void onEmuPause(bool pause);
     void onEmuReset();
 
+    void onUpdatePluginSettings();
+
     void onUpdateVideoSettings(bool glchange);
 
     void onFullscreenToggled();
+    void onSetDisplayMode(int mode, int width, int height);
     void onScreenEmphasisToggled();
+
+    void onOpenSettingsOverlay();
+    void onShowGameSettings();
+    void refreshSettingsShortcut();
+    void onSettingsClosed();
+    void onQuitGameConfirmed();
+
+    void onShowGamePauseMenu();
+    void onHideGamePauseMenu();
+    void onUpdateGamePauseMenu(int selection);
+    void onRefreshGamePauseMenuContent();
 
 private:
     virtual void closeEvent(QCloseEvent* event) override;
@@ -209,6 +242,8 @@ private:
 
     void createScreenPanel();
 
+    void refreshGamePauseMenuContent();
+
     bool lanWarning(bool host);
 
     bool showOSD;
@@ -223,8 +258,16 @@ private:
 
     bool focused;
 
+    // Fullscreen state. fullscreenActive tracks whether we are currently in
+    // fullscreen regardless of mode (Qt fullscreen or borderless windowed).
+    // savedGeometry holds the windowed geometry to restore when leaving
+    // borderless mode (which never enters Qt's WindowFullScreen state).
+    bool fullscreenActive = false;
+    QByteArray savedGeometry;
+
     EmuInstance* emuInstance;
     EmuThread* emuThread;
+    LuaConsoleDialog* luaDialog=nullptr;
 
     Config::Table& globalCfg;
     Config::Table& localCfg;
@@ -261,19 +304,25 @@ public:
     QAction* actSetupCheats;
     QAction* actROMInfo;
     QAction* actRAMInfo;
+    QAction* actFilesystemMenu;
     QAction* actTitleManager;
     QAction* actMPNewInstance;
     QAction* actLANStartHost;
     QAction* actLANStartClient;
     QAction* actOnlinePlay;
+    QAction* actPlayFriends;
+    QAction* actHostServer;
     QAction* actNPStartHost;
     QAction* actNPStartClient;
     QAction* actNPTest;
 
+    QAction* actGameSettings;
+    QAction* actPluginSettings;
     QAction* actEmuSettings;
 #ifdef __APPLE__
     QAction* actPreferences;
 #endif
+    QAction* actLuaScript;
     QAction* actInputConfig;
     QAction* actVideoSettings;
     QAction* actCameraSettings;

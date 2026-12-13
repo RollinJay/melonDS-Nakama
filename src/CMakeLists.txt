@@ -34,6 +34,8 @@ add_library(core STATIC
     GBACart.cpp
     GBACartMotionPak.cpp
     GPU.cpp
+    GPU_Texreplace.cpp
+    GPU_Texreplace.h
     GPU_Soft.cpp
     GPU2D.cpp
     GPU2D_Soft.cpp
@@ -79,9 +81,41 @@ add_library(core STATIC
     fatfs/ffunicode.c
     fatfs/ffconf.h
 
+    plugins/AudioUtils.cpp
+    plugins/Plugin.cpp
+    plugins/PluginMenuStrings.cpp
+    plugins/PluginManager.cpp
+    plugins/PluginKingdomHeartsDays.cpp
+    plugins/PluginKingdomHeartsReCoded.cpp
+    plugins/PluginHarvestMoonDsCute.cpp
+    plugins/PluginMetroidPrimeHunters.cpp
+    plugins/PluginTemplateLua.cpp
+    plugins/KingdomHeartsHDCollection.cpp
+
+    plugins/localization/cakp.cpp
+    plugins/localization/cakp.h
+    plugins/localization/lang.cpp
+    plugins/localization/lang.h
+    plugins/localization/lzss.cpp
+    plugins/localization/lzss.h
+    plugins/localization/nds.cpp
+    plugins/localization/nds.h
+    plugins/localization/p2.cpp
+    plugins/localization/p2.h
+    plugins/localization/rompatcher.cpp
+    plugins/localization/rompatcher.h
+    plugins/localization/strings.cpp
+    plugins/localization/strings.h
+    plugins/localization/stringtable.cpp
+    plugins/localization/stringtable.h
+    plugins/localization/utils.cpp
+    plugins/localization/utils.h
+
     sha1/sha1.c
     tiny-AES-c/aes.c
     xxhash/xxhash.c
+    xxhash_legacy/xxhash.c
+    xxhash_legacy/xxhash_legacy.c
 
     blip-buf/blip_buf.c)
 
@@ -97,6 +131,9 @@ endif()
 if (ENABLE_OGLRENDERER)
     add_subdirectory(OpenGL_shaders)
     target_sources(core PRIVATE
+        plugins/Plugin_OGL_2DCompositorFS.h
+        plugins/Plugin_OGL_FinalPassFS.h
+
         GPU_OpenGL.cpp
         GPU2D_OpenGL.cpp
         GPU3D_OpenGL.cpp

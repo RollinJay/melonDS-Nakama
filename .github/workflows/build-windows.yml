@@ -23,7 +23,7 @@ jobs:
       matrix:
         arch:
           - name: x86_64
-            image: windows-2025-vs2026
+            image: windows-2025
           - name: arm64
             image: windows-11-arm
 
@@ -50,10 +50,41 @@ jobs:
         configurePreset: release-windows-${{ matrix.arch.name }}
         configurePresetAdditionalArgs: "['-DENABLE_DEBUG_DEPS=OFF', '-DMELONDS_EMBED_BUILD_INFO=ON']"
         buildPreset: release-windows-${{ matrix.arch.name }}
+    - name: Check out the IKEMEN GO fork, whose nakama-room makes the friends' rooms
+      uses: actions/checkout@v6
+      with:
+        repository: RollinJay/IkemenGo-Nakama
+        path: ikemen-go
+    - uses: actions/setup-go@v7
+      with:
+        go-version: '1.27.x'
+        cache: false
+    - name: Build nakama-room
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p room
+        # Until the fork's default branch has it, the package goes without: its rooms
+        # then say that the program is missing
+        if [ -d ikemen-go/nakama/room ]; then
+          out="$PWD/room"
+          cd ikemen-go/nakama/room
+          # -mod=mod: the sums of the modules that only Windows builds with are not in
+          # go.sum; Go's checksum database checks them
+          CGO_ENABLED=0 go build -mod=mod -trimpath -o "$out/" ./cmd/nakama-room
+        else
+          echo "::warning::The IKEMEN GO fork has no nakama/room: no friends' rooms in this build"
+        fi
+    - name: Put melonDS and nakama-room together
+      shell: bash
+      run: |
+        mkdir package
+        cp build/release-windows-${{ matrix.arch.name }}/melonDS.exe package/
+        if [ -f room/nakama-room.exe ]; then cp room/nakama-room.exe package/; fi
     - uses: actions/upload-artifact@v7
       with:
         name: melonDS-windows-${{ matrix.arch.name }}
-        path: .\build\release-windows-${{ matrix.arch.name }}\melonDS.exe
+        path: package
     - name: Save vcpkg cache
       uses: actions/cache/save@v4
       with:

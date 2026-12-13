@@ -29,6 +29,8 @@
 #include <QScreen>
 #include <QCloseEvent>
 #include <QTimer>
+#include <QString>
+#include <QStringList>
 
 #include "glad/glad.h"
 #include "ScreenLayout.h"
@@ -37,6 +39,7 @@
 
 class MainWindow;
 class EmuInstance;
+class PauseMenuOverlay;
 
 
 const struct { int id; float ratio; const char* label; } aspectRatios[] =
@@ -71,6 +74,13 @@ public:
     void osdAddMessage(unsigned int color, const char* msg);
 
     virtual void drawScreen() {}// = 0;
+    virtual void setPauseMenuVisible(bool visible);
+    void setPauseMenuSelection(int selection);
+    void setPauseMenuTitle(const QString& title);
+    void setPauseMenuSubtitle(const QString& subtitle);
+    void setPauseMenuButtonLabels(const QStringList& labels);
+    void setPauseMenuSizeModifier(double modifier);
+    void setPauseMenuDarkenBackground(bool darken);
 
 private slots:
     void onScreenLayoutChanged();
@@ -126,9 +136,14 @@ protected:
     OSDItem splashText[3];
     QPoint splashPos[4];
 
+    PauseMenuOverlay* pauseMenu;
+
     void loadConfig();
 
     virtual void setupScreenLayout();
+
+    void refreshAspectRatioAndScale();
+    bool pluginTouchCoords(int& x, int& y, bool& touching);
 
     void resizeEvent(QResizeEvent* event) override;
 
@@ -205,6 +220,9 @@ public:
     GL::Context* getContext() { return glContext.get(); }
 
     void transferLayout();
+
+    void setPauseMenuVisible(bool visible) override;
+
 protected:
 
     qreal devicePixelRatioFromScreen() const;
@@ -238,6 +256,10 @@ private:
     std::map<unsigned int, GLuint> osdTextures;
 
     GLuint logoTexture;
+
+    GLuint pauseMenuTexture;
+    int pauseMenuTexWidth = 0, pauseMenuTexHeight = 0;
+    void drawPauseMenuGL(int surfaceWidth, int surfaceHeight, float scaleFactor);
 
     void osdRenderItem(OSDItem* item) override;
     void osdDeleteItem(OSDItem* item) override;

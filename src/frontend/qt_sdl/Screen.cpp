@@ -43,6 +43,7 @@
 #include "OSD_shaders.h"
 #include "font.h"
 #include "version.h"
+#include "MainWindow/PauseMenuOverlay.h"
 
 using namespace melonDS;
 
@@ -109,6 +110,9 @@ ScreenPanel::ScreenPanel(QWidget* parent) : QWidget(parent)
     splashText[2].color = 0;
     splashText[2].rendered = false;
     splashText[2].rainbowstart = -1;
+
+    pauseMenu = new PauseMenuOverlay(this);
+    pauseMenu->setGeometry(rect());
 }
 
 ScreenPanel::~ScreenPanel()
@@ -248,6 +252,76 @@ void ScreenPanel::resizeEvent(QResizeEvent* event)
 {
     setupScreenLayout();
     QWidget::resizeEvent(event);
+
+    pauseMenu->setGeometry(rect());
+}
+
+void ScreenPanel::setPauseMenuVisible(bool visible)
+{
+    pauseMenu->setMenuVisible(visible);
+    pauseMenu->setVisible(visible);
+    if (visible) {
+        pauseMenu->raise();
+    }
+}
+
+void ScreenPanel::setPauseMenuSelection(int selection)
+{
+    pauseMenu->setSelection(selection);
+}
+
+void ScreenPanel::setPauseMenuTitle(const QString& title)
+{
+    pauseMenu->setTitle(title);
+}
+
+void ScreenPanel::setPauseMenuSubtitle(const QString& subtitle)
+{
+    pauseMenu->setSubtitle(subtitle);
+}
+
+void ScreenPanel::setPauseMenuButtonLabels(const QStringList& labels)
+{
+    pauseMenu->setButtonLabels(labels);
+}
+
+void ScreenPanel::setPauseMenuSizeModifier(double modifier)
+{
+    pauseMenu->setSizeModifier(modifier);
+}
+
+void ScreenPanel::setPauseMenuDarkenBackground(bool darken)
+{
+    pauseMenu->setDarkenBackground(darken);
+}
+
+// called by the emulation thread, as the plugin writes it to the game's memory
+void ScreenPanel::refreshAspectRatioAndScale()
+{
+    Plugins::Plugin* plugin = emuInstance->plugin;
+    if (emuInstance->getEmuThread()->netplayActive() || plugin->isStock() || !plugin->isReady()) return;
+
+    auto& cfg = mainWindow->getWindowConfig();
+    int screenAspectTop = cfg.GetInt("ScreenAspectTop");
+
+    float aspectTop = (cfg.GetInt("Width") * 1.f) / cfg.GetInt("Height");
+    for (auto ratio : aspectRatios)
+    {
+        if (ratio.id == screenAspectTop)
+            aspectTop = ratio.ratio * 4.0/3;
+    }
+    if (aspectTop == 0) {
+        aspectTop = ((float)((QWidget*)this)->width()) / ((QWidget*)this)->height();
+    }
+
+    plugin->setAspectRatio(aspectTop);
+    plugin->setInternalResolutionScale(emuInstance->getGlobalConfig().GetInt("3D.GL.ScaleFactor"));
+}
+
+bool ScreenPanel::pluginTouchCoords(int& x, int& y, bool& touching)
+{
+    if (emuInstance->getEmuThread()->netplayActive()) return false;
+    return emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching);
 }
 
 void ScreenPanel::mousePressEvent(QMouseEvent* event)
@@ -258,6 +332,13 @@ void ScreenPanel::mousePressEvent(QMouseEvent* event)
 
     int x = event->pos().x();
     int y = event->pos().y();
+
+    if (pluginTouchCoords(x, y, touching))
+    {
+        touching = true;
+        emuInstance->touchScreen(x, y);
+        return;
+    }
 
     if (layout.GetTouchCoords(x, y, false))
     {
@@ -287,10 +368,22 @@ void ScreenPanel::mouseMoveEvent(QMouseEvent* event)
 
     if (!emuInstance->emuIsActive()) return;
     //if (!(event->buttons() & Qt::LeftButton)) return;
-    if (!touching) return;
 
     int x = event->pos().x();
     int y = event->pos().y();
+
+    if (pluginTouchCoords(x, y, touching))
+    {
+        emuInstance->touchScreen(x, y);
+
+        if (!touching) {
+            emuInstance->releaseScreen();
+        }
+
+        return;
+    }
+
+    if (!touching) return;
 
     if (layout.GetTouchCoords(x, y, true))
     {
@@ -315,6 +408,13 @@ void ScreenPanel::tabletEvent(QTabletEvent* event)
             int x = event->x();
             int y = event->y();
 #endif
+
+            if (pluginTouchCoords(x, y, touching))
+            {
+                touching = true;
+                emuInstance->touchScreen(x, y);
+                return;
+            }
 
             if (layout.GetTouchCoords(x, y, event->type()==QEvent::TabletMove))
             {
@@ -360,6 +460,13 @@ void ScreenPanel::touchEvent(QTouchEvent* event)
 #endif
             int x = (int)lastPosition.x();
             int y = (int)lastPosition.y();
+
+            if (pluginTouchCoords(x, y, touching))
+            {
+                touching = true;
+                emuInstance->touchScreen(x, y);
+                return;
+            }
 
             if (layout.GetTouchCoords(x, y, event->type()==QEvent::TouchUpdate))
             {
@@ -803,8 +910,8 @@ void ScreenPanelNative::paintEvent(QPaintEvent* event)
     painter.fillRect(event->rect(), QColor::fromRgb(0, 0, 0));
 
     auto emuThread = emuInstance->getEmuThread();
-    
-    if (emuThread->emuIsActive())
+
+    if (emuThread->emuIsActive() && emuThread->screenBlankFrames <= 0)
     {
         emuInstance->renderLock.lock();
 
@@ -880,6 +987,11 @@ ScreenPanelGL::ScreenPanelGL(QWidget* parent) : ScreenPanel(parent)
 
 ScreenPanelGL::~ScreenPanelGL()
 {}
+
+void ScreenPanelGL::setPauseMenuVisible(bool visible)
+{
+    pauseMenu->setMenuVisible(visible);
+}
 
 bool ScreenPanelGL::createContext()
 {
@@ -1020,6 +1132,15 @@ void ScreenPanelGL::initOpenGL()
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, logo.width(), logo.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, logo.bits());
     logoTexture = tex;
 
+    // Pause menu texture: content and size are uploaded fresh each frame it's visible (see
+    // drawPauseMenuGL), so it starts out empty.
+    glGenTextures(1, &pauseMenuTexture);
+    glBindTexture(GL_TEXTURE_2D, pauseMenuTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
     transferLayout();
     glInited = true;
 }
@@ -1049,6 +1170,9 @@ void ScreenPanelGL::deinitOpenGL()
     glDeleteBuffers(1, &osdVertexBuffer);
 
     glDeleteTextures(1, &logoTexture);
+
+    glDeleteTextures(1, &pauseMenuTexture);
+    pauseMenuTexWidth = pauseMenuTexHeight = 0;
 
     glDeleteProgram(osdShader);
 
@@ -1105,6 +1229,8 @@ void ScreenPanelGL::drawScreen()
 {
     if (!glContext) return;
 
+    refreshAspectRatioAndScale();
+
     auto emuThread = emuInstance->getEmuThread();
 
     glContext->MakeCurrent();
@@ -1124,7 +1250,7 @@ void ScreenPanelGL::drawScreen()
 
     glViewport(0, 0, w, h);
 
-    if (emuThread->emuIsActive())
+    if (emuThread->emuIsActive() && emuThread->screenBlankFrames <= 0)
     {
         auto nds = emuInstance->getNDS();
 
@@ -1260,7 +1386,59 @@ void ScreenPanelGL::drawScreen()
         osdMutex.unlock();
     }
 
+    drawPauseMenuGL(w, h, factor);
+
     glContext->SwapBuffers();
+}
+
+void ScreenPanelGL::drawPauseMenuGL(int surfaceWidth, int surfaceHeight, float scaleFactor)
+{
+    if (!pauseMenu->isMenuVisible()) {
+        return;
+    }
+
+    // Re-rendered and re-uploaded every frame - the menu is animated (hand bob, glow orbit),
+    // so there's no still frame to cache the way the OSD text items above are.
+    const QImage frame = pauseMenu->renderToImage(QSize(surfaceWidth, surfaceHeight));
+
+    glBindTexture(GL_TEXTURE_2D, pauseMenuTexture);
+    if (pauseMenuTexWidth != frame.width() || pauseMenuTexHeight != frame.height())
+    {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, frame.width(), frame.height(), 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, frame.constBits());
+        pauseMenuTexWidth = frame.width();
+        pauseMenuTexHeight = frame.height();
+    }
+    else
+    {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width(), frame.height(), GL_RGBA,
+                        GL_UNSIGNED_BYTE, frame.constBits());
+    }
+
+    glUseProgram(osdShader);
+
+    // The texture is native-resolution (surface pixels); uOSDSize/uOSDPos are in logical
+    // (pre-scale) pixels like the other osdShader draws above, so uTexScale undoes that for
+    // the texel lookup - same role it plays for the 2x splash logo.
+    glUniform2f(osdScreenSizeULoc, surfaceWidth, surfaceHeight);
+    glUniform1f(osdScaleFactorULoc, scaleFactor);
+    glUniform1f(osdTexScaleULoc, scaleFactor);
+
+    glBindBuffer(GL_ARRAY_BUFFER, osdVertexBuffer);
+    glBindVertexArray(osdVertexArray);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, pauseMenuTexture);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUniform2i(osdPosULoc, 0, 0);
+    glUniform2i(osdSizeULoc, (int)(surfaceWidth / scaleFactor), (int)(surfaceHeight / scaleFactor));
+    glDrawArrays(GL_TRIANGLES, 0, 2*3);
+
+    glDisable(GL_BLEND);
+    glUseProgram(0);
 }
 
 qreal ScreenPanelGL::devicePixelRatioFromScreen() const

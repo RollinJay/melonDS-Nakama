@@ -104,7 +104,9 @@ public:
     struct Options
     {
         u16 LocalPort = 0;                      // 0: any free port
-        std::vector<std::string> StunServers;   // "host:port", tried in order
+        // "host:port", tried in order; one "room:127.0.0.1:port" is a friends'
+        // room that both players are in, whose addresses alone are used
+        std::vector<std::string> StunServers;
         int ConnectTimeoutMs = 20000;           // 0: wait as long as needed (a direct host)
     };
 
@@ -219,6 +221,8 @@ private:
     u8 StunTx[12] {};
     u32 StunSent = 0, StunStarted = 0;
     bool StunResolved = false;
+    bool InRoom = false;            // a friends' room (Options::StunServers)
+    NetAddress RoomProgram;         // what takes its packets, on this computer
 
     // the stream
     IKCPCB* Kcp = nullptr;

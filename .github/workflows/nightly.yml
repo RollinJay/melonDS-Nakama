@@ -170,7 +170,10 @@ jobs:
           for arch in x86_64 arm64; do
             f="dl/windows/melonDS-windows-$arch/melonDS.exe"
             if [ -f "$f" ]; then
-              zip -j -q "dist/melonDS-windows-$arch.zip" "$f"
+              files=("$f")
+              # the program of the friends' rooms, where the build has it
+              if [ -f "${f%/*}/nakama-room.exe" ]; then files+=("${f%/*}/nakama-room.exe"); fi
+              zip -j -q "dist/melonDS-windows-$arch.zip" "${files[@]}"
             elif [ "$arch" = x86_64 ]; then
               missing+=("Windows $arch")
             else

@@ -3,13 +3,19 @@
 
 #include "types.h"
 #include "GPU.h"
+#include "GPU_Texreplace.h"
 
 #include <assert.h>
+#include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "plugins/Plugin.h"
+
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash/xxhash.h"
+#include "xxhash_legacy/xxhash_legacy.h"
 
 namespace melonDS
 {
@@ -44,8 +50,8 @@ template <typename TexLoaderT, typename TexHandleT>
 class Texcache
 {
 public:
-    Texcache(melonDS::GPU& gpu, const TexLoaderT& texloader)
-        : GPU(gpu), TexLoader(texloader) // probably better if this would be a move constructor???
+    Texcache(melonDS::GPU& gpu, Plugins::Plugin* plugin, const TexLoaderT& texloader)
+        : GPU(gpu), GamePlugin(plugin), TexLoader(texloader) // probably better if this would be a move constructor???
     {}
 
     u64 MaskedHash(u8* vram, u32 vramSize, u32 addr, u32 size)
@@ -77,7 +83,7 @@ public:
     {
         u32 startBit = start / VRAMDirtyGranularity;
         u32 bitsCount = ((start + size + VRAMDirtyGranularity - 1) / VRAMDirtyGranularity) - startBit;
-    
+
         u32 startEntry = startBit >> 6;
         u64 entriesCount = ((startBit + bitsCount + 0x3F) >> 6) - startEntry;
         for (u32 j = startEntry; j < startEntry + entriesCount; j++)
@@ -94,6 +100,14 @@ public:
 
     bool Update(u8& clrBitmapDirty)
     {
+        FrameCount++;
+
+        // the frame must be drawn again if the textures it uses change by themselves
+        bool replacementsEnabled = GamePlugin && !GamePlugin->areReplacementTexturesDisabled();
+        bool replacementsChanged = (replacementsEnabled != ReplacementsEnabled) && !Replacements.empty();
+        replacementsChanged |= replacementsEnabled && HasAnimations;
+        ReplacementsEnabled = replacementsEnabled;
+
         auto textureDirty = GPU.VRAMDirty_Texture.DeriveState(GPU.VRAMMap_Texture, GPU);
         auto texPalDirty = GPU.VRAMDirty_TexPal.DeriveState(GPU.VRAMMap_TexPal, GPU);
 
@@ -160,9 +174,11 @@ public:
             return true;
         }
 
-        return false;
+        return replacementsChanged;
     }
 
+    // The texture is always the DS's, or one to show instead of it (see
+    // FindReplacement): either way its coordinates are those of the DS's texture.
     void GetTexture(u32 texParam, u32 palBase, TexHandleT& textureHandle, u32& layer, u32*& helper)
     {
         // remove sampling and texcoord gen params
@@ -184,8 +200,7 @@ public:
 
         if (it != Cache.end())
         {
-            textureHandle = it->second.Texture.TextureID;
-            layer = it->second.Texture.Layer;
+            SelectTexture(it->second, textureHandle, layer);
             helper = &it->second.LastVariant;
             return;
         }
@@ -297,8 +312,10 @@ public:
         TexLoader.UploadTexture(storagePlace.TextureID, width, height, storagePlace.Layer, DecodingBuffer);
         //printf("using storage place %d %d | %d %d (%d)\n", width, height, storagePlace.TexArrayIdx, storagePlace.LayerIdx, array.ImageDescriptor);
 
-        textureHandle = storagePlace.TextureID;
-        layer = storagePlace.Layer;
+        if (GamePlugin && GamePlugin->replacesOrExportsTextures())
+            entry.Replacement = FindReplacement(entry, width, height, palBase);
+
+        SelectTexture(entry, textureHandle, layer);
         helper = &Cache.emplace(std::make_pair(key, entry)).first->second.LastVariant;
     }
 
@@ -315,10 +332,37 @@ public:
             }
         }
         Cache.clear();
+
+        for (auto& it : Replacements)
+        {
+            for (ReplacementFrame& frame : it.second.Frames)
+                TexLoader.DeleteTexture(frame.Texture);
+        }
+        Replacements.clear();
+        HasAnimations = false;
     }
 
 private:
     melonDS::GPU& GPU;
+    Plugins::Plugin* GamePlugin; // can be null
+
+    struct ReplacementFrame
+    {
+        TexHandleT Texture;
+        u32 EndTime; // frames since the start of the animation
+    };
+
+    struct TexReplacement
+    {
+        std::vector<ReplacementFrame> Frames;
+    };
+
+    // the replacements found so far, by id: kept until Reset(), as a game can
+    // unload and load a texture often
+    std::map<std::string, TexReplacement> Replacements;
+    bool HasAnimations = false;
+    bool ReplacementsEnabled = true;
+    u32 FrameCount = 0;
 
     struct TexArrayEntry
     {
@@ -328,24 +372,124 @@ private:
 
     struct TexCacheEntry
     {
-        u32 LastVariant; // very cheap way to make variant lookup faster
+        u32 LastVariant {}; // very cheap way to make variant lookup faster
 
-        u32 TextureRAMStart[2], TextureRAMSize[2];
-        u32 TexPalStart, TexPalSize;
-        u8 WidthLog2, HeightLog2;
-        TexArrayEntry Texture;
+        u32 TextureRAMStart[2] {}, TextureRAMSize[2] {};
+        u32 TexPalStart {}, TexPalSize {};
+        u8 WidthLog2 {}, HeightLog2 {};
+        TexArrayEntry Texture {};
+        const TexReplacement* Replacement = nullptr; // can be null
 
-        u64 TextureHash[2];
-        u64 TexPalHash;
+        u64 TextureHash[2] {};
+        u64 TexPalHash {};
     };
+
+    void SelectTexture(const TexCacheEntry& entry, TexHandleT& textureHandle, u32& layer)
+    {
+        textureHandle = entry.Texture.TextureID;
+        layer = entry.Texture.Layer;
+
+        if (!entry.Replacement || !ReplacementsEnabled) return;
+
+        const auto& frames = entry.Replacement->Frames;
+        size_t index = 0;
+        if (frames.size() > 1)
+        {
+            u32 time = FrameCount % frames.back().EndTime;
+            while (time >= frames[index].EndTime) index++;
+        }
+        textureHandle = frames[index].Texture;
+        layer = 0;
+    }
+
+    bool LoadReplacement(const Plugins::TextureEntry& texture, TexReplacement& replacement)
+    {
+        u32 endTime = 0;
+        size_t count = texture.isAnimation() ? texture.scenes.size() : 1;
+        for (size_t i = 0; i < count && i < texture.scenes.size(); i++)
+        {
+            const std::string& path = texture.scenes[i].fullPath;
+            if (path.empty()) continue;
+
+            int width, height, channels;
+            unsigned char* data = Texreplace::LoadTextureFromFile(path.c_str(), &width, &height, &channels);
+            if (!data)
+            {
+                GamePlugin->errorLog("Failed to load texture %s", path.c_str());
+                continue;
+            }
+
+            auto isPowerOfTwo = [](int n) { return n > 0 && (n & (n - 1)) == 0; };
+            if (isPowerOfTwo(width) && isPowerOfTwo(height))
+            {
+                TexHandleT handle = TexLoader.GenerateTexture(width, height, 1);
+                TexLoader.UploadTexture(handle, width, height, 0, data);
+                endTime += texture.scenes[i].time + 1;
+                replacement.Frames.push_back({handle, endTime});
+            }
+            else
+            {
+                GamePlugin->errorLog("Failed to load texture %s: size must be a power of two", path.c_str());
+            }
+            Texreplace::FreeTexture(data);
+        }
+
+        if (replacement.Frames.size() > 1) HasAnimations = true;
+        return !replacement.Frames.empty();
+    }
+
+    // The image replacing a texture is looked for under these ids, the first two
+    // both with and without "-<palette>" at the end:
+    // - MM2-<hash> and -3d-<hash>
+    // - <hash>, with the hash that melonMix used before (also the id of exported textures)
+    const TexReplacement* FindReplacement(const TexCacheEntry& entry, u32 width, u32 height, u32 palBase)
+    {
+        std::string hash, legacyHash;
+        for (int i = 0; i < 2; i++)
+        {
+            u32 start = entry.TextureRAMStart[i], size = entry.TextureRAMSize[i];
+            if (!size) continue;
+            hash += std::to_string((u32)entry.TextureHash[i]);
+            if (start + size <= sizeof(GPU.VRAMFlat_Texture))
+                legacyHash += std::to_string((u32)KHLEG_XXH3_64bits(&GPU.VRAMFlat_Texture[start], size));
+        }
+        std::string pal = "-" + std::to_string(palBase);
+
+        const std::string ids[] = {
+            "MM2-" + hash + pal, "MM2-" + hash,
+            "-3d-" + hash + pal, "-3d-" + hash,
+            legacyHash + pal, legacyHash
+        };
+        for (const std::string& id : ids)
+        {
+            if (id.empty()) continue;
+
+            auto it = Replacements.find(id);
+            if (it != Replacements.end()) return &it->second;
+
+            const Plugins::TextureEntry* texture = GamePlugin->textureById(id);
+            if (!texture) continue;
+
+            TexReplacement replacement;
+            if (LoadReplacement(*texture, replacement))
+                return &Replacements.emplace(id, std::move(replacement)).first->second;
+        }
+
+        if (GamePlugin->shouldExportTextures())
+            Texreplace::ExportTextureAsFile((unsigned char*)DecodingBuffer,
+                GamePlugin->tmpTextureFilePath(legacyHash + pal).c_str(), width, height, 4);
+
+        return nullptr;
+    }
+
     std::unordered_map<u64, TexCacheEntry> Cache;
 
     TexLoaderT TexLoader;
 
-    std::vector<TexArrayEntry> FreeTextures[8][8];
-    std::vector<TexHandleT> TexArrays[8][8];
+    std::vector<TexArrayEntry> FreeTextures[8][8] {};
+    std::vector<TexHandleT> TexArrays[8][8] {};
 
-    u32 DecodingBuffer[1024*1024];
+    u32 DecodingBuffer[1024*1024] {};
 };
 
 }
