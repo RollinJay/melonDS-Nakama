@@ -1,12 +1,12 @@
 #include "AudioUtils.h"
 
-#include "../NDS.h"
+#include "PluginGame.h"
 #include <cstdio>
 
 namespace Plugins {
 namespace AudioUtils {
 
-SSEQMuter::SSEQMuter(melonDS::NDS* in_nds, u16 bgmId, u32 songAddress, u32 songSize)
+SSEQMuter::SSEQMuter(GameAccess* in_nds, u16 bgmId, u32 songAddress, u32 songSize)
     : nds(in_nds)
     , m_bgmId(bgmId)
     , m_songAddress(songAddress)

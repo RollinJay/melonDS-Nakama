@@ -1520,11 +1520,12 @@ std::vector<ShapeData2D> PluginKingdomHeartsReCoded::renderer_topScreen_2DShapes
             break;
 
         case gameScene_PauseMenu:
-            // pause menu (hidden because we got the new one on overlay)
-            /*shapes.push_back(ShapeBuilder2D::square()
-                    .placeAtCorner(corner_Center)
-                    .hudScale(hudScale)
-                    .build(aspectRatio));*/
+            // pause menu (hidden because we got the new one on overlay, except online)
+            if (isOnline())
+                shapes.push_back(ShapeBuilder2D::square()
+                        .placeAtCorner(corner_Center)
+                        .hudScale(hudScale)
+                        .build(aspectRatio));
 
             // background
             shapes.push_back(ShapeBuilder2D::square()

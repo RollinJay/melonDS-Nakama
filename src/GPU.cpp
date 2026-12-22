@@ -210,12 +210,18 @@ void GPU::DoSavestate(Savestate* file) noexcept
         Rend->FinishAsyncWork();
     Rend->PreSavestate();
 
-    if (file->Saving)
+    // a mirror's captures stay where they are (DoMirrorRollbackState): VRAM has
+    // them too, as the console's own renderer wrote them
+    const bool keepcaptures = file->RollbackState && Mirror;
+    if (!keepcaptures)
     {
-        SyncAllVRAMCaptures();
-    }
+        if (file->Saving)
+        {
+            SyncAllVRAMCaptures();
+        }
 
-    memset(VRAMCaptureBlockFlags, 0, sizeof(VRAMCaptureBlockFlags));
+        memset(VRAMCaptureBlockFlags, 0, sizeof(VRAMCaptureBlockFlags));
+    }
 
     file->VarBool(&ScreensEnabled);
     file->VarBool(&ScreenSwap);
@@ -314,6 +320,7 @@ void GPU::DoSavestate(Savestate* file) noexcept
     {
         file->Section("GPUR");
         Rend->DoRollbackState(file);
+        DoMirrorRollbackState(file);
     }
 
     Rend->PostSavestate();
@@ -352,8 +359,129 @@ void GPU::SetRenderer(std::unique_ptr<Renderer>&& renderer) noexcept
 }
 
 
-bool GPU::GetFramebuffers(void** top, void** bottom)
+bool GPU::SetMirror(std::unique_ptr<Renderer>&& renderer) noexcept
 {
+    Mirror = std::move(renderer);
+    MirrorMode = MirrorFrame::None;
+    ResetMirrorTracking();
+
+    if (Mirror)
+    {
+        bool good = false;
+        MirrorLook([&]
+        {
+            good = Mirror->Init();
+            if (good) Mirror->Reset();
+        });
+        if (!good)
+            Mirror = nullptr;
+    }
+    return Mirror != nullptr;
+}
+
+bool GPU::MirrorReady() noexcept
+{
+    return Mirror && !Mirror->NeedsShaderCompile();
+}
+
+// Runs the mirror, then leaves what drawing changes in the console as it was.
+// (the changes to VRAM it looks at are not lost for the console's own renderer:
+// the flat copies of VRAM have them, and that renderer draws from those)
+template <typename F>
+void GPU::MirrorLook(F&& draw)
+{
+    u8 win[4] = {GPU2D_A.Win0Active, GPU2D_A.Win1Active, GPU2D_B.Win0Active, GPU2D_B.Win1Active};
+
+    MirrorLooking = true;
+    draw();
+    MirrorLooking = false;
+
+    GPU2D_A.Win0Active = win[0];
+    GPU2D_A.Win1Active = win[1];
+    GPU2D_B.Win0Active = win[2];
+    GPU2D_B.Win1Active = win[3];
+}
+
+// the mirror has seen nothing yet
+void GPU::ResetMirrorTracking() noexcept
+{
+    auto all = [](auto& set) { memset(set.MirrorPending.Data, 0xFF, sizeof(set.MirrorPending.Data)); };
+    all(VRAMDirty_ABG);
+    all(VRAMDirty_BBG);
+    all(VRAMDirty_AOBJ);
+    all(VRAMDirty_BOBJ);
+    all(VRAMDirty_ABGExtPal);
+    all(VRAMDirty_BBGExtPal);
+    all(VRAMDirty_AOBJExtPal);
+    all(VRAMDirty_BOBJExtPal);
+    all(VRAMDirty_Texture);
+    all(VRAMDirty_TexPal);
+    OAMDirty = 0x3;
+    PaletteDirty = 0x5F;
+
+    MirrorHasPicture = false;
+    MirrorMissed3D = true;
+    memset(CaptureCount, 0, sizeof(CaptureCount));
+    memset(MirrorCaptureCount, 0, sizeof(MirrorCaptureCount));
+    memset(MirrorCaptureFlags, 0, sizeof(MirrorCaptureFlags));
+    memset(VRAMCaptureBlockFlags, 0, sizeof(VRAMCaptureBlockFlags));
+}
+
+// A capture starts: whether the mirror's texture of it can be shown for these blocks.
+// If not, the mirror shows what the console's own renderer captured to VRAM.
+bool GPU::MirrorCaptureStart(u32 bank, u32 start, u32 len, u16 flags)
+{
+    // The mirror does not draw a frame that is simulated again, but it did draw the
+    // same capture when that frame was first shown: it is only as wrong as the
+    // prediction was, and is soon made again if the game captures all the time
+    // (to show 3D on both screens).
+    const bool shown = MirrorMode == MirrorFrame::Shown;
+    bool good = true;
+    for (u32 i = 0; i < len; i++)
+    {
+        u32 b = (bank << 2) | ((start + i) & 0x3);
+        CaptureCount[b]++;
+        if (shown)
+        {
+            MirrorCaptureCount[b] = CaptureCount[b];
+            MirrorCaptureFlags[b] = flags;
+        }
+        else if (MirrorCaptureCount[b] != CaptureCount[b] || MirrorCaptureFlags[b] != flags)
+            good = false;
+    }
+    return good;
+}
+
+void GPU::DoMirrorRollbackState(Savestate* file)
+{
+    // (always the same size, and zero without a mirror)
+    u16 flags[16] {};
+    u32 counts[16] {};
+    if (file->Saving && Mirror)
+    {
+        memcpy(flags, VRAMCaptureBlockFlags, sizeof(flags));
+        memcpy(counts, CaptureCount, sizeof(counts));
+    }
+    file->VarArray(flags, sizeof(flags));
+    file->VarArray(counts, sizeof(counts));
+    if (file->Saving || !Mirror)
+        return;
+
+    memcpy(VRAMCaptureBlockFlags, flags, sizeof(flags));
+    memcpy(CaptureCount, counts, sizeof(counts));
+    for (u32 b = 0; b < 16; b++)
+    {
+        // the mirror made a later capture since: VRAM has the state's
+        if ((VRAMCaptureBlockFlags[b] & CBFlag_IsCapture) && MirrorCaptureCount[b] != CaptureCount[b])
+            VRAMCBFlagsClear(b >> 2, b & 0x3);
+    }
+}
+
+
+bool GPU::GetFramebuffers(void** top, void** bottom) const
+{
+    if (Mirror && MirrorHasPicture)
+        return Mirror->GetFramebuffers(top, bottom);
     return Rend->GetFramebuffers(top, bottom);
 }
 
@@ -1161,6 +1289,15 @@ void GPU::StartHBlank(u32 line) noexcept
     {
         // draw
         // note: this should start 48 cycles after the scanline start
+        // (the mirror first: the other renderer may capture this line to VRAM)
+        if (MirrorMode == MirrorFrame::Shown)
+        {
+            MirrorLook([&]
+            {
+                if (line < 192) Mirror->DrawScanline(line);
+                if (line < 191) Mirror->DrawSprites(line+1);
+            });
+        }
         if (line < 192)
             Rend->DrawScanline(line);
         if (line < 191)
@@ -1170,12 +1307,25 @@ void GPU::StartHBlank(u32 line) noexcept
     }
     else if (VCount == 215)
     {
+        // (the mirror last: the other renderer draws again only if the textures changed)
         Rend->Start3DRendering();
+        if (MirrorMode != MirrorFrame::None)
+        {
+            bool identical = GPU3D.RenderFrameIdentical;
+            if (MirrorMissed3D) GPU3D.RenderFrameIdentical = false;
+            MirrorLook([&] { Mirror->Start3DRendering(); });
+            GPU3D.RenderFrameIdentical = identical;
+            MirrorMissed3D = false;
+        }
+        else
+            MirrorMissed3D = true;
     }
     else if (VCount == 262)
     {
         // sprites are pre-rendered one scanline in advance
         Rend->DrawSprites(0);
+        if (MirrorMode != MirrorFrame::None)
+            MirrorLook([&] { Mirror->DrawSprites(0); });
     }
 
     GPU2D_A.UpdateRegistersPostDraw(resetregs);
@@ -1193,6 +1343,17 @@ void GPU::StartHBlank(u32 line) noexcept
 void GPU::FinishFrame(u32 lines) noexcept
 {
     Rend->SwapBuffers();
+    if (MirrorMode == MirrorFrame::Shown)
+    {
+        Mirror->SwapBuffers();
+        MirrorHasPicture = true;
+        for (u32 b = 0; b < 16; b++)
+        {
+            // a capture the game did not make after all
+            if (MirrorCaptureCount[b] > CaptureCount[b])
+                MirrorCaptureCount[b] = 0;
+        }
+    }
 
     TotalScanlines = lines;
 
@@ -1295,6 +1456,8 @@ void GPU::StartScanline(u32 line) noexcept
         // of the next frame.
         // So we can give the rasteriser a bit more headroom
         Rend->Finish3DRendering();
+        if (MirrorMode == MirrorFrame::Shown)
+            MirrorLook([&] { Mirror->Finish3DRendering(); });
 
         DispStat[0] |= (1<<0);
         DispStat[1] |= (1<<0);
@@ -1307,6 +1470,8 @@ void GPU::StartScanline(u32 line) noexcept
         GPU3D.VBlank();
 
         Rend->VBlank();
+        if (MirrorMode == MirrorFrame::Shown)
+            MirrorLook([&] { Mirror->VBlank(); });
 
         if (CaptureEnable)
         {
@@ -1459,6 +1624,17 @@ NonStupidBitField<Size/VRAMDirtyGranularity> VRAMTrackingSet<Size, MappingGranul
         gpu.VRAMDirty[num].Clear();
     }
 
+    if (gpu.Mirror)
+    {
+        for (u32 i = 0; i < result.DataLength; i++)
+            MirrorPending.Data[i] |= result.Data[i];
+        if (gpu.MirrorLooking)
+        {
+            result = MirrorPending;
+            MirrorPending.Clear();
+        }
+    }
+
     return result;
 }
 
@@ -1596,6 +1772,20 @@ void GPU::CheckCaptureStart()
 
     // mark involved VRAM blocks as being a new capture
     u16 newval = CBFlag_IsCapture | dstoff | (dstbank << 2) | (len << 4) | (size << 6);
+    if (Mirror)
+    {
+        Mirror->AllocCapture(dstbank, dstoff, size);
+        if (!MirrorCaptureStart(dstbank, dstoff, len, newval))
+        {
+            for (u32 i = 0; i < len; i++)
+            {
+                u32 block = (dstoff + i) & 0x3;
+                if (cbflags[block] & CBFlag_IsCapture)
+                    VRAMCBFlagsClear(dstbank, block);
+            }
+            return;
+        }
+    }
     VRAMCBFlagsSet(dstbank, dstoff, newval);
     Rend->AllocCapture(dstbank, dstoff, size);
 }

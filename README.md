@@ -50,7 +50,7 @@ This fork of [melonDS](https://github.com/melonDS-emu/melonDS) adds online play:
 - **C++ plugins**, built in: the whole of it. melonMix's own, for the DS Kingdom Hearts games, Harvest Moon DS Cute and Metroid Prime Hunters, are included, without their assets.
 - **The Kingdom Hearts extras** from melonMix: HD cutscenes with subtitles and a Skip/Continue menu, the HD pause menu, settings over the game (Esc, or Config > Game Settings), translated game text, and ZL/ZR on Switch controllers. They show only in the games whose plugin uses them; the window and menus stay melonDS's.
 
-Textures and layouts need an OpenGL renderer. Games without a plugin run as before, and plugins stop during an online session. [docs/MELONMIX.md](docs/MELONMIX.md) explains how to make a project.
+Textures and layouts need an OpenGL renderer. Games without a plugin run as before. Layouts and textures also work in online matches, where each player sees their own; what would change the game (music, cutscenes, the widescreen camera) is off there. [docs/MELONMIX.md](docs/MELONMIX.md) explains how to make a project.
 
 ## How to use
 

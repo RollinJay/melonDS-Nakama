@@ -33,6 +33,7 @@
 
 #include "../OpenGLSupport.h"
 
+#include "./PluginGame.h"
 #include "./PluginLanguage.h"
 #include "./PluginMenuStrings.h"
 #include "./PluginShapes.h"
@@ -125,7 +126,9 @@ struct ThemeColor { u8 r, g, b; };
 class Plugin : public LocalizationHandler
 {
 protected:
-    melonDS::NDS* nds = nullptr;
+    /// The console running the game (see GameAccess: read-only in online matches)
+    GameHandle nds;
+    bool Online = false;
 
 public:
     virtual ~Plugin() { };
@@ -153,7 +156,13 @@ public:
         shouldInvalidateConfigs = true;
     }
 
-    void setNds(melonDS::NDS* Nds) {nds = Nds;};
+    void setNds(melonDS::NDS* Nds) {nds.set(Nds, Online);};
+
+    /// Whether the game is an online match: the plugin draws and handles input as
+    /// always, but can't change the game's memory or ROM, and neither cutscenes nor
+    /// music are replaced, as both need that.
+    bool isOnline() const { return Online; }
+    void setOnline(bool online, melonDS::NDS* Nds);
     virtual std::string saveFilePath()
     {
         const char* saveFilePathStr = std::getenv("MELON_MIX_SAVE");
@@ -457,7 +466,7 @@ public:
     std::vector<u32> LastMainRAM;
     std::vector<u8> MainRAMState;
 
-    void ramSearch(melonDS::NDS* nds, u32 HotkeyPress);
+    void ramSearch(GameAccess* nds, u32 HotkeyPress);
 protected:
     std::map<GLuint, GLuint[20]> CompGpuCompositionLoc{};
     std::map<GLuint, GLuint> CompUboCompositionLoc{};

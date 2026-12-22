@@ -299,7 +299,7 @@ void ScreenPanel::setPauseMenuDarkenBackground(bool darken)
 void ScreenPanel::refreshAspectRatioAndScale()
 {
     Plugins::Plugin* plugin = emuInstance->plugin;
-    if (emuInstance->getEmuThread()->netplayActive() || plugin->isStock() || !plugin->isReady()) return;
+    if (!emuInstance->getEmuThread()->pluginRuns() || plugin->isStock() || !plugin->isReady()) return;
 
     auto& cfg = mainWindow->getWindowConfig();
     int screenAspectTop = cfg.GetInt("ScreenAspectTop");
@@ -320,7 +320,7 @@ void ScreenPanel::refreshAspectRatioAndScale()
 
 bool ScreenPanel::pluginTouchCoords(int& x, int& y, bool& touching)
 {
-    if (emuInstance->getEmuThread()->netplayActive()) return false;
+    if (!emuInstance->getEmuThread()->pluginRuns()) return false;
     return emuInstance->plugin->overrideMouseTouchCoords(width(), height(), x, y, touching);
 }
 

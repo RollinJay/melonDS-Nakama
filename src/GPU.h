@@ -49,6 +49,10 @@ struct VRAMTrackingSet
             Mapping[i] = 0x8000;
         }
     }
+
+    // what changed since the mirror renderer last looked (GPU::SetMirror): both
+    // renderers use the flat copies, and the first to look clears the changes
+    NonStupidBitField<Size/VRAMDirtyGranularity> MirrorPending {};
     NonStupidBitField<Size/VRAMDirtyGranularity> DeriveState(const u32* currentMappings, GPU& gpu);
 };
 
@@ -68,11 +72,31 @@ public:
     const Renderer& GetRenderer() const noexcept { return *Rend; }
     Renderer& GetRenderer() noexcept { return *Rend; }
 
+    // Rollback netplay: a second renderer that draws the picture the player sees,
+    // beside the one that is part of the emulation. Display capture makes the
+    // picture part of the console's state, and only the software renderer draws the
+    // same one on every computer: it stays in charge, while a mirror (OpenGL, with
+    // the game's plugin) only watches. Nothing a mirror does changes the console.
+    // Returns whether the renderer started; nullptr removes the mirror.
+    // The mirror draws on the thread that runs the console.
+    bool SetMirror(std::unique_ptr<Renderer>&& renderer) noexcept;
+    Renderer* GetMirror() noexcept { return Mirror.get(); }
+    bool MirrorReady() noexcept;
+
+    enum class MirrorFrame
+    {
+        None,       // not drawn (a frame simulated again after a rollback)
+        BeforeShown,// only what the next frame shows of it: its 3D image and line 0's sprites
+        Shown,
+    };
+    // what the mirror draws of the frames that follow
+    void SetMirrorFrame(MirrorFrame mode) noexcept { MirrorMode = Mirror ? mode : MirrorFrame::None; }
+
     // return value for GetFramebuffers:
     // true -> pointers to RAM framebuffers are returned via the parameters
     // false -> this renderer doesn't use RAM framebuffers
     //          - values are renderer-specific (ie. OpenGL texture handle)
-    bool GetFramebuffers(void** top, void** bottom);
+    bool GetFramebuffers(void** top, void** bottom) const;
 
     u8* GetUniqueBankPtr(u32 mask, u32 offset) noexcept;
     const u8* GetUniqueBankPtr(u32 mask, u32 offset) const noexcept;
@@ -805,6 +829,27 @@ private:
     u16 VMatch[2] {};
 
     std::unique_ptr<Renderer> Rend = nullptr;
+
+    template <u32 Size, u32 MappingGranularity> friend struct VRAMTrackingSet;
+
+    std::unique_ptr<Renderer> Mirror = nullptr;
+    MirrorFrame MirrorMode = MirrorFrame::None;
+    bool MirrorLooking = false;         // the mirror is running, not the console or its renderer
+    bool MirrorHasPicture = false;
+    bool MirrorMissed3D = true;         // a 3D image was not drawn since the mirror's last one
+
+    // The mirror keeps display captures in textures of its own, by VRAM block. A
+    // rollback takes the console back to before some of them, and the mirror does not
+    // draw the frames simulated again: it can show a texture if the console made as
+    // many captures to that block as it had when the mirror made the texture.
+    u32 CaptureCount[16] {};            // the console's (kept in rollback states)
+    u32 MirrorCaptureCount[16] {};      // ... when the mirror last made this block's (0: never)
+    u16 MirrorCaptureFlags[16] {};      // what that capture was, as VRAMCaptureBlockFlags
+
+    template <typename F> void MirrorLook(F&& draw);
+    void ResetMirrorTracking() noexcept;
+    bool MirrorCaptureStart(u32 bank, u32 start, u32 len, u16 flags);
+    void DoMirrorRollbackState(Savestate* file);
 
     u16 VRAMCaptureBlockFlags[16];
 

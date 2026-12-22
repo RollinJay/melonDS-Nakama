@@ -2037,6 +2037,7 @@ QList<QAction*> MainWindow::netplayLockedActions()
         actPowerManagement, actDateTime, actEnableCheats, actSetupCheats, actRAMInfo, actTitleManager,
         actMPNewInstance, actLANStartHost, actLANStartClient,
         actEmuSettings, actAudioSettings, actMPSettings, actWifiSettings, actFirmwareSettings,
+        actFilesystemMenu, actGameSettings,
     };
     for (int i = 0; i < 9; i++)
     {

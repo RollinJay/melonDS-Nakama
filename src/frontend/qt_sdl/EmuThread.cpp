@@ -231,7 +231,7 @@ void EmuThread::run()
             MPInterface::Get().Process();
 
         // while a plugin's settings are open over the game, the keys are theirs
-        // (never in an online session, which has no plugin)
+        // (an online session closes them)
         if (netSession || !emuInstance->settingsViewOpen)
             emuInstance->inputProcess();
 
@@ -724,6 +724,8 @@ void EmuThread::handleMessages()
             break;
 
         case msg_DeInitGL:
+            if (netSession && msg.param.value<int>() == 0)
+                netplayRemoveMirror();
             emuInstance->deinitOpenGL(msg.param.value<int>());
             if (msg.param.value<int>() == 0)
                 useOpenGL = false;
@@ -863,11 +865,12 @@ void EmuThread::updatePlugin()
     if (emuInstance->pluginReloadRequested || emuInstance->plugin->getGameCode() != gamecode)
     {
         emuInstance->loadPlugin(gamecode);
+        emuInstance->plugin->setOnline(netSession != nullptr, nds);
         if (cart) emuInstance->plugin->onLoadROM();
     }
 
     Plugins::Plugin* plugin = emuInstance->plugin;
-    plugin->setNds(nds);
+    plugin->setOnline(netSession != nullptr, nds);
 
     if (plugin->startReplacementCutscene == nullptr)
     {
@@ -926,7 +929,7 @@ void EmuThread::updatePlugin()
 
         // the window as the plugin's settings ask (0 = fullscreen, 1 = borderless,
         // 2 = windowed at its size; -1 = as it is)
-        if (!plugin->isStock())
+        if (!plugin->isStock() && !netSession)
         {
             Plugins::StartupWindowConfig windowConfig = plugin->startupWindowConfig();
             if (windowConfig.mode >= 0)
@@ -936,7 +939,7 @@ void EmuThread::updatePlugin()
     if (plugin->shouldInvalidateConfigs)
         emuInstance->loadPluginConfigs();
 
-    if (nds && pluginForRenderer() != rendererPlugin)
+    if (nds && !netSession && pluginForRenderer() != rendererPlugin)
     {
         // the renderer asks for the plugin's shaders when it starts
         lastVideoRenderer = -1;
@@ -1086,6 +1089,15 @@ void EmuThread::refreshPluginState()
         }
     }
 
+    refreshPluginMouse();
+
+    if (int menuSound = emuInstance->plugin->CutsceneMenuSoundToPlay()) {
+        emit windowPlayMenuSound(menuSound);
+    }
+}
+
+void EmuThread::refreshPluginMouse()
+{
     if (emuInstance->plugin->isMouseCursorGrabbed()) {
         QPoint point = mainWindow->panel->mapToGlobal(mainWindow->panel->rect().center());
         QCursor::setPos(point);
@@ -1098,11 +1110,6 @@ void EmuThread::refreshPluginState()
     if (emuInstance->plugin->ShouldReleaseMouseCursor()) {
         mainWindow->panel->unsetCursor();
         mainWindow->panel->releaseMouse();
-    }
-
-
-    if (int menuSound = emuInstance->plugin->CutsceneMenuSoundToPlay()) {
-        emit windowPlayMenuSound(menuSound);
     }
 }
 
@@ -1324,15 +1331,19 @@ void EmuThread::updateRenderer()
     }
     lastVideoRenderer = videoRenderer;
 
+    melonDS::RendererSettings settings = renderSettings();
+    nds->GetRenderer().SetRenderSettings(settings);
+}
+
+melonDS::RendererSettings EmuThread::renderSettings()
+{
     auto& cfg = emuInstance->getGlobalConfig();
-    melonDS::RendererSettings settings = {
+    return {
         .ScaleFactor = cfg.GetInt("3D.GL.ScaleFactor"),
         .Threaded = cfg.GetBool("3D.Soft.Threaded"),
         .HiresCoordinates = cfg.GetBool("3D.GL.HiresCoordinates"),
         .BetterPolygons = cfg.GetBool("3D.GL.BetterPolygons")
     };
-
-    nds->GetRenderer().SetRenderSettings(settings);
 }
 
 void EmuThread::compileShaders()
@@ -1447,8 +1458,9 @@ void EmuThread::netplayBegin(std::shared_ptr<NetplayStartRequest> req)
     }
     emuInstance->audioDisable();
 
-    // Nor does the game's plugin run: it would change the game on this side only
-    // (see EmuThread::run()). What it plays stops, until the game does it again.
+    // What the game's plugin plays stops, until the game does it again after the
+    // session. The plugin itself goes on with the session's game (netplayStep()),
+    // which it can't change: the other players' computers have to run the same one.
     if (!emuInstance->plugin->isStock())
     {
         if (emuInstance->settingsViewOpen)
@@ -1480,6 +1492,12 @@ void EmuThread::netplayShow()
     netSavedActive = emuActive;
     emuActive = true;
     netShowing = true;
+    netHotkeyPress = netPluginPress = 0;
+    netInputReady = false;
+    updatePlugin();
+    netplayUpdateMirror();
+    // (a session that starts with melonDS: nothing counts these down any more)
+    screenBlankFrames = 0;
     emuInstance->audioEnable();
 
     double now = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
@@ -1487,6 +1505,63 @@ void EmuThread::netplayShow()
     netMeasureStart = now;
     netFrames = 0;
     emit netplayGameStarted();
+}
+
+// The session's consoles use the software renderer, which draws the same picture on
+// every computer: games can capture it to their memory. With an OpenGL renderer in
+// the video settings, this player's console also gets that one, to draw what is
+// shown, as it does out of a session: upscaled, and with the plugin's changes.
+void EmuThread::netplayUpdateMirror()
+{
+    melonDS::GPU& gpu = emuInstance->nds->GPU;
+
+    int renderer = renderer3D_Software;
+    if (useOpenGL)
+    {
+        emuInstance->makeCurrentGL();
+        renderer = emuInstance->getGlobalConfig().GetInt("3D.Renderer");
+    }
+    Plugins::Plugin* plugin = pluginForRenderer();
+
+    bool changed = renderer != netMirrorRenderer || plugin != netMirrorPlugin;
+    if (changed)
+    {
+        std::unique_ptr<melonDS::Renderer> mirror;
+        if (renderer != renderer3D_Software)
+            mirror = std::make_unique<GLRenderer>(*emuInstance->nds, plugin, renderer == renderer3D_OpenGLCompute);
+        if (!gpu.SetMirror(std::move(mirror)) && renderer != renderer3D_Software)
+            Log(LogLevel::Error, "netplay: the OpenGL renderer did not start, showing the software renderer's picture\n");
+        netMirrorRenderer = renderer;
+        netMirrorPlugin = plugin;
+    }
+    if (changed || videoSettingsDirty)
+    {
+        if (useOpenGL) emuInstance->setVSyncGL(true);
+        if (gpu.GetMirror())
+        {
+            melonDS::RendererSettings settings = renderSettings();
+            gpu.GetMirror()->SetRenderSettings(settings);
+        }
+        videoSettingsDirty = false;
+    }
+
+    // one a frame: until they are ready, the software renderer's picture is shown
+    if (gpu.GetMirror() && gpu.GetMirror()->NeedsShaderCompile())
+    {
+        int current, count;
+        gpu.GetMirror()->ShaderCompileStep(current, count);
+    }
+}
+
+void EmuThread::netplayRemoveMirror()
+{
+    if (netShowing && netMirrorRenderer != renderer3D_Software)
+    {
+        emuInstance->makeCurrentGL();
+        emuInstance->nds->GPU.SetMirror(nullptr);
+    }
+    netMirrorRenderer = renderer3D_Software;
+    netMirrorPlugin = nullptr;
 }
 
 void EmuThread::netplayStep()
@@ -1533,6 +1608,9 @@ void EmuThread::netplayStep()
     if (!netShowing)
         netplayShow();
 
+    netHotkeyPress |= emuInstance->hotkeyPress;
+    netPluginPress |= emuInstance->pluginPress;
+
     const double freq = (double)SDL_GetPerformanceFrequency();
     double now = SDL_GetPerformanceCounter() / freq;
     if (now < netNextFrame)
@@ -1543,14 +1621,40 @@ void EmuThread::netplayStep()
         return;
     }
 
-    PlayerInput in = PlayerInput::FromFrontend(emuInstance->inputMask, emuInstance->isTouching,
-                                               emuInstance->touchX, emuInstance->touchY);
-    RollbackSession::FrameResult res = s.RunFrame(in);
+    // The plugin may change this player's input, which the session then sends to the
+    // others like any other: once a frame, though a frame can take several tries.
+    Plugins::Plugin* plugin = nullptr;
+    if (!netInputReady)
+    {
+        emuInstance->hotkeyPress = netHotkeyPress;
+        emuInstance->pluginPress = netPluginPress;
+        netHotkeyPress = netPluginPress = 0;
+        updatePlugin();
+        netplayUpdateMirror();
+        if (!emuInstance->plugin->isStock())
+            refreshPluginGameScene();
+        netInput = PlayerInput::FromFrontend(emuInstance->inputMask, emuInstance->isTouching,
+                                             emuInstance->touchX, emuInstance->touchY);
+        netInputReady = true;
+    }
+    if (!emuInstance->plugin->isStock())
+        plugin = emuInstance->plugin;
+
+    if (useOpenGL)
+        emuInstance->makeCurrentGL();
+    RollbackSession::FrameResult res = s.RunFrame(netInput);
     if (res == RollbackSession::FrameResult::Ran)
     {
+        netInputReady = false;
+        if (plugin)
+        {
+            refreshPluginMouse();
+            plugin->buildShapes();
+        }
         emuInstance->drawScreen();
         if (!useOpenGL)
             emit windowUpdate();
+        emit signalLuaUpdate();
 
         const double frameTime = 1.0 / 59.8261;
         netNextFrame += frameTime * (1.0 + s.TakeFrameWait());
@@ -1591,6 +1695,8 @@ void EmuThread::netplayFinish()
     if (netShowing)
     {
         emuInstance->audioDisable();
+        netplayRemoveMirror();
+        videoSettingsDirty = true;  // they may have changed for the renderer used now
         emuInstance->renderLock.lock();
         emuInstance->nds = netSavedNDS;
         emuInstance->renderLock.unlock();
@@ -1598,6 +1704,7 @@ void EmuThread::netplayFinish()
         netShowing = false;
     }
     netSavedNDS = nullptr;
+    emuInstance->plugin->setOnline(false, emuInstance->nds);
 
     netSession.reset();
     if (netRequest && netRequest->Link)
@@ -1607,7 +1714,6 @@ void EmuThread::netplayFinish()
 
     if (emuInstance->nds)
     {
-        emuInstance->plugin->setNds(emuInstance->nds);
         emuInstance->plugin->onLoadState();
     }
 

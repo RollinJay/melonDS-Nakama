@@ -30,6 +30,7 @@
 #include "Platform.h"
 #include "SPI_Firmware.h"
 #include "NetplayMachine.h"
+#include "plugins/PluginJoystick.h"
 
 using namespace melonDS;
 using melonDS::RollbackNet::ConsoleSlot;
@@ -321,4 +322,10 @@ DynamicLibrary* DynamicLibrary_Load(const char* lib) { return nullptr; }
 void DynamicLibrary_Unload(DynamicLibrary* lib) {}
 void* DynamicLibrary_LoadFunction(DynamicLibrary* lib, const char* name) { return nullptr; }
 
+// (for plugins: the tool has no replacement assets or gamepads)
+std::vector<std::string> ContentsOfFolder(const std::string& path, bool includeFolders, bool includeFiles) { return {}; }
+
 }
+
+void Plugins::PluginJoystick::applyMappings(std::function<void(std::string, int)> setIntConfig,
+                                            std::map<std::string, std::vector<PluginJoystickInput>> map) {}

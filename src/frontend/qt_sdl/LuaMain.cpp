@@ -174,8 +174,9 @@ void LuaConsoleDialog::onPausePlay()
 
 void LuaConsoleDialog::onLuaUpdate()
 {
-    // scripts could make the game differ from the other player's
-    if (bundle->getEmuThread()->netplayActive()) return;
+    // Scripts run in online matches too: all they can change in the game is this
+    // player's touch screen (savestates are refused).
+    if (!bundle->getEmuThread()->pluginRuns()) return;
 
     bundle->createLuaState();
     bundle->luaUpdate();

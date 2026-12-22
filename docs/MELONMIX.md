@@ -2,7 +2,7 @@
 
 [melonMix](https://github.com/vitor251093/KHMelonMix) is a melonDS fork that rebuilds how a game looks and plays on a computer: the DS's two screens merged into one, high resolution textures, replacement music and cutscenes, extra buttons. It does so with *plugins*, one per game. This fork has the same plugin system, so a melonMix project can be built on it.
 
-It comes from melonMix's `blackmagic3_mm2` branch, the one on melonDS's current renderer. A game that has no plugin and no assets folder runs as it does in melonDS.
+It has melonMix's `master` as of December 2026, on melonDS's current renderer (as in melonMix's `blackmagic3_mm2` branch). A game that has no plugin and no assets folder runs as it does in melonDS.
 
 ## What a project can be made of
 
@@ -14,7 +14,19 @@ It comes from melonMix's `blackmagic3_mm2` branch, the one on melonDS's current 
 
 Textures and screen layouts need an OpenGL renderer (Config > Video settings > OpenGL, either Classic or Compute shader). The software renderer ignores them.
 
-**Online play**: plugins stop while a [rollback session](NETPLAY.md) runs, and come back when it ends. They write to the game's memory and change its inputs, which would put the two computers out of sync.
+**Online play**: texture packs, Lua scripts and plugins work in [online matches](NETPLAY.md) too. Each player sees their own mix, or none: the other player needs neither the plugin nor its assets. They need an OpenGL renderer there too.
+
+The two computers must run exactly the same game, so in a match a plugin can look at the game but not change it:
+
+| In an online match | |
+|---|---|
+| Screen layout, textures, upscaling, reading the game's memory | as offline |
+| Extra buttons that press the game's own buttons or touch its screen | as offline: the presses are sent to the other player |
+| Writing to the game's memory (`nds->ARM7Write...`) | does nothing. The widescreen camera of the Kingdom Hearts plugins needs it: use a 4:3 top screen online, or the 3D image is stretched |
+| Replacement music and cutscenes, translated text | off: the game's own are used |
+| The Kingdom Hearts pause menu and settings window | off: the game's own pause menu is shown |
+
+In a C++ plugin, `isOnline()` tells whether a match is running. If your plugin hides part of the game's picture because it replaces it with something that is off online, show the game's own there.
 
 ## The assets folder
 
@@ -121,7 +133,11 @@ What it can override:
 | `applyAddonKeysToInputMaskOrTouchControls` | extra buttons, listed in `customKeyMappingNames` and `customKeyMappingLabels` by the constructor, and set in Config > Input and hotkeys |
 | `applyTouchKeyMaskToTouchControls`, `overrideMouseTouchCoords` | camera and mouse control of the touch screen |
 | `isBackgroundMusicReplacementImplemented`, `getMidiBgmId`, ... | replacement music |
-| `replacementCutsceneFilePath`, `getMobiCutsceneByAddress`, `detectTopScreenMobiCutsceneAddress`, ... | replacement cutscenes |
+| `replacementCutsceneFilePath`, `getMobiCutsceneByAddress`, `detectTopScreenMobiCutsceneAddress`, ... | replacement cutscenes, with a Skip/Continue menu |
+| `replacementCutsceneSubtitlesFilePath` | their subtitles (an `.srt` file) |
+| `isPauseMenuGameScene`, `gamePauseMenuButtonLabels`, `onGamePauseMenuConfirmPressed`, ... | a pause menu drawn over the game's |
+| `localizationFilePath` | translated game text (a CSV file) |
+| `startupWindowConfig` | the window's mode and size when the game starts |
 | `loadConfigs`, `overrideConfigs` | its settings, and the ones it forces on melonDS |
 | `onLoadROM`, `onLoadState` | starting over |
 
@@ -133,6 +149,7 @@ A plugin's settings are in `melonDS.toml`, under `[<game>]`, and some of them in
 
 ## Differences from melonMix
 
-- The program keeps melonDS's name, icon and configuration folder; there is no launcher.
-- melonMix's main branch is on melonDS's old renderer, so what only exists there is missing: its newer cutscene player with subtitles and a pause menu, translations, and the latest work on the Kingdom Hearts plugins.
+- The program keeps melonDS's name, icon, menus and configuration folder.
+- melonDS has one set of controller settings, for every controller; melonMix has one per controller.
+- The scripts that start the Kingdom Hearts games, and the replacement launcher for the Kingdom Hearts HD 1.5+2.5 collection, are not included. `melonDS -f game.nds` starts a game in fullscreen.
 - Qt 6 is required.
