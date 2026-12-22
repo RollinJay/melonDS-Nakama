@@ -432,7 +432,17 @@ void NetplayMachine::RunFrame(const PlayerInput* inputs, bool resim, bool before
         bool shown = !resim && i == Local;
         bool render3D = i == Local && (!resim || beforeShown);
         nds->SPU.SetOutputEnabled(shown);
-        nds->GetRenderer().SetHeadless(HeadlessEnabled && !shown, render3D);
+
+        // the shown console's picture may be a mirror's (GPU::SetMirror): the
+        // console's own renderer then draws only what the game captures
+        using MirrorFrame = GPU::MirrorFrame;
+        bool mirrored = i == Local && nds->GPU.MirrorReady();
+        nds->GPU.SetMirrorFrame(!mirrored ? MirrorFrame::None :
+                                shown ? MirrorFrame::Shown :
+                                render3D ? MirrorFrame::BeforeShown : MirrorFrame::None);
+        bool draws = shown && !mirrored;
+        render3D = render3D && !mirrored;
+        nds->GetRenderer().SetHeadless(HeadlessEnabled && !draws, render3D);
         nds->GetRenderer().SetAsyncRender(render3D && UsesAsyncRender());
         nds->BeginFrame();
         LastInput[i] = in.Bits;
@@ -448,6 +458,10 @@ void NetplayMachine::RunFrame(const PlayerInput* inputs, bool resim, bool before
     u64 limit = UINT64_MAX;
     std::function<void(int)> job = [&](int i)
     {
+        // The local console runs on the calling thread, which is job 0's: a mirror
+        // renderer draws with OpenGL, whose context is this thread's.
+        if (i == 0) i = Local;
+        else if (i == Local) i = 0;
         if (run[i] && Consoles[i]->RunFrameSlice(limit))
             done[i] = true;
     };

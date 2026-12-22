@@ -428,7 +428,7 @@ void WriteShot(const Options& opt, NetplayMachine& machine, u32 frame)
     {
         void* top = nullptr;
         void* bottom = nullptr;
-        if (!machine.Console(c)->GPU.GetFramebuffers(&top, &bottom) || !top || !bottom)
+        if (!machine.Console(c)->GPU.GetRenderer().GetFramebuffers(&top, &bottom) || !top || !bottom)
             continue;
         for (u32 y = 0; y < height; y++)
         {
@@ -448,6 +448,15 @@ void WriteShot(const Options& opt, NetplayMachine& machine, u32 frame)
     std::string path = opt.ShotDir + name;
     if (!WritePNG(path, rgb, width, height))
         fprintf(stderr, "cannot write %s\n", path.c_str());
+
+    std::vector<u8> gl;
+    if (opt.OpenGL && machine.LocalConsole() >= 0 && ReadOpenGLPicture(*machine.Console(machine.LocalConsole()), opt.OpenGL, gl))
+    {
+        snprintf(name, sizeof(name), "/shot-%06u-opengl.png", frame);
+        path = opt.ShotDir + name;
+        if (!WritePNG(path, gl, 256 * opt.OpenGL, 384 * opt.OpenGL))
+            fprintf(stderr, "cannot write %s\n", path.c_str());
+    }
 }
 
 // (debugging) the first round of frame --check-from whose state differs between
@@ -587,13 +596,24 @@ int Play(const Options& opt)
     u32 first;
     if (!StartFrom(opt, machine, script, held, first))
         return 2;
+    if (opt.OpenGL && !StartOpenGLPicture(opt, *machine.Console(opt.Local)))
+        return 2;
 
     std::set<int> shots(opt.ShotFrames.begin(), opt.ShotFrames.end());
+    std::vector<u32> captures(opt.Consoles, 0);
     double tstart = NowMS();
     for (u32 f = first; f < first + (u32)opt.Frames; f++)
     {
         NextInputs(opt, f, script, rnd.get(), held);
-        machine.RunFrame(held.data());
+        RunShownFrame(machine, held.data());
+        // (what the game captures of its picture is what can make pictures matter)
+        for (int c = 0; opt.Verbose && c < opt.Consoles; c++)
+        {
+            u32 cnt = machine.Console(c)->GPU.CaptureCnt;
+            if (cnt != captures[c])
+                printf("frame %u: console %d's display capture register is %08X\n", f, c, cnt);
+            captures[c] = cnt;
+        }
         if (shots.count((int)f) || (opt.ShotEvery > 0 && (f % opt.ShotEvery) == 0))
             WriteShot(opt, machine, f);
         if ((int)f == opt.SaveStateFrame)
@@ -644,6 +664,8 @@ int SyncTest(const Options& opt)
     u32 first;
     if (!StartFrom(opt, machine, script, held, first))
         return 2;
+    if (opt.OpenGL && !StartOpenGLPicture(opt, *machine.Console(opt.Local)))
+        return 2;
 
     // states[f % ring] = state before frame f; inputs likewise
     const u32 ring = dist + 2;
@@ -663,7 +685,7 @@ int SyncTest(const Options& opt)
         inputs[f % ring] = held;
 
         machine.SaveState(states[f % ring]);
-        machine.RunFrame(held.data());
+        RunShownFrame(machine, held.data());
 
         // the shown console's picture, as shown after the rollback before it
         for (int s : opt.ShotFrames)
@@ -896,6 +918,9 @@ int Pair(const Options& opt)
         std::vector<PlayerInput> held(n);
         if (!StartFrom(opt, *side.M, script, held, first))
             return 2;
+        // one side only: with and without must be the same game
+        if (s == 0 && opt.OpenGL && !StartOpenGLPicture(opt, *side.M->Console(s)))
+            return 2;
         initial = held;
         side.Known = (s64)first - 1;
     }
@@ -965,7 +990,7 @@ int Pair(const Options& opt)
 
             std::vector<PlayerInput> in = inputsFor(side, f);
             side.M->SaveState(side.States[f % ring]);
-            side.M->RunFrame(in.data(), false);
+            RunShownFrame(*side.M, in.data());
             side.Used[f % ring] = in;
         }
 
@@ -1129,6 +1154,8 @@ int Bench(const Options& opt)
     u32 first;
     if (!StartFrom(opt, machine, script, held, first))
         return 2;
+    if (opt.OpenGL && !StartOpenGLPicture(opt, *machine.Console(opt.Local)))
+        return 2;
     if (opt.Pattern >= 0)
         return SessionBench(opt, machine, script, rnd.get(), held, first);
 
@@ -1281,6 +1308,13 @@ static void Usage()
         "                      frame F (repeat); outside play, only the shown\n"
         "                      console is drawn\n"
         "  --shot-every N      play: ... after every N-th frame\n"
+        "  --opengl SCALE      play, synctest, pair (player 1), bench: the shown console is\n"
+        "                      also drawn with OpenGL, as in an online match; --shot\n"
+        "                      writes that picture too (shot-N-opengl.png)\n"
+        "  --opengl-compute    ... with the compute shader renderer\n"
+        "  --mix               ... with the game's plugin (docs/MELONMIX.md)\n"
+        "  --mix-writes        ... which may change the game, as it may offline: to see\n"
+        "                      that a check would notice\n"
         "  --shots DIR         where the pictures go (default .)\n"
         "  --verbose           progress and core warnings\n"
         "  online: --code TEXT (session code), --name NAME, --delay FRAMES (host;\n"
@@ -1356,6 +1390,10 @@ int main(int argc, char** argv)
         else if (a == "--threads") opt.Threads = std::stoi(next());
         else if (a == "--sync-render") opt.AsyncRender = 0;
         else if (a == "--async-render") opt.AsyncRender = 1;
+        else if (a == "--opengl") opt.OpenGL = std::clamp(std::stoi(next()), 1, 16);
+        else if (a == "--opengl-compute") opt.OpenGLCompute = true;
+        else if (a == "--mix") opt.Mix = true;
+        else if (a == "--mix-writes") opt.Mix = opt.MixWrites = true;
         else if (a == "--pattern") opt.Pattern = std::stoi(next());
         else if (a == "--bad-guesses") opt.BadGuesses = std::stoi(next());
         else if (a == "--shot") opt.ShotFrames.push_back(std::stoi(next()));

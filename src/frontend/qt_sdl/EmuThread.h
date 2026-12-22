@@ -36,6 +36,7 @@
 #include "NDSCart.h"
 #include "GBACart.h"
 #include "plugins/Plugin.h"
+#include "NetplayInput.h"
 
 namespace melonDS
 {
@@ -170,6 +171,8 @@ public:
     void netplayLeave(const QString& reason = QString(), bool failed = false);
     void netplaySendChat(const QString& text);
     bool netplayActive() const { return netActive.load(); }
+    // whether the game's plugin runs: always but while an online session starts
+    bool pluginRuns() const { return !netActive.load() || netShowing.load(); }
 
     bool emuIsRunning();
     bool emuIsActive();
@@ -255,11 +258,14 @@ private:
 
     void updateRenderer();
     void compileShaders();
+    melonDS::RendererSettings renderSettings();
 
     void netplayBegin(std::shared_ptr<NetplayStartRequest> req);
     void netplayStep();
     void netplayShow();
     void netplayFinish();
+    void netplayUpdateMirror();
+    void netplayRemoveMirror();
 
     enum EmuStatusKind
     {
@@ -293,13 +299,20 @@ private:
     std::shared_ptr<NetplayStartRequest> netRequest;
     std::atomic<bool> netActive {false};
     melonDS::NDS* netSavedNDS = nullptr;
-    bool netShowing = false;
+    std::atomic<bool> netShowing {false};  // the session's game is the one on screen
     bool netSavedActive = false;
     int netSavedStatus = 0;
     QString netLastStatus;
     double netNextFrame = 0;
     double netMeasureStart = 0;
     unsigned netFrames = 0;
+    // keys pressed since the last frame, and that frame's input once the plugin had it
+    melonDS::u32 netHotkeyPress = 0, netPluginPress = 0;
+    melonDS::RollbackNet::PlayerInput netInput;
+    bool netInputReady = false;
+    // the session's OpenGL picture (GPU::SetMirror): the renderer and plugin it has
+    int netMirrorRenderer = 0;
+    Plugins::Plugin* netMirrorPlugin = nullptr;
 
     void updatePlugin();
     Plugins::Plugin* pluginForRenderer();
@@ -308,6 +321,7 @@ private:
     bool pluginShouldFastForward();
     void refreshPluginGameScene();
     void refreshPluginState();
+    void refreshPluginMouse();
     void startReplacementCutscene(const std::string& videoPath, const std::string& subtitlesPath);
     void resumeEmulatorAfterBothIngamePrerenderedCutsceneAndReplacementCutsceneEnded();
 

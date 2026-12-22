@@ -69,6 +69,10 @@ struct Options
     bool Verbose = false;
     int Threads = 0;                // threads the machine uses (0: its default)
     int AsyncRender = -1;           // the shown console's 3D image on a thread of its own (-1: machine default)
+    int OpenGL = 0;                 // the shown console also drawn with OpenGL, at this scale (0: no)
+    bool OpenGLCompute = false;
+    bool Mix = false;               // ... with the game's plugin, as in an online match
+    bool MixWrites = false;         // ... which may change the game (a desync, if it does)
     int Pattern = -1;               // bench: a rollback every N frames (0: none), as in a session
     int BadGuesses = 0;             // pair: percent of guessed inputs made at random
 
@@ -114,6 +118,12 @@ bool BuildConfig(const Options& opt, melonDS::RollbackNet::MachineConfig& cfg, s
 void DiffStates(const std::vector<melonDS::u8>& a, const std::vector<melonDS::u8>& b, int numconsoles);
 // a picture of the machine's consoles (both screens, side by side) in opt.ShotDir
 void WriteShot(const Options& opt, melonDS::RollbackNet::NetplayMachine& machine, melonDS::u32 frame);
+// The OpenGL picture of a session's shown console. Reading it gives both screens,
+// the top one over the other, each 256*scale wide.
+bool StartOpenGLPicture(const Options& opt, melonDS::NDS& nds);
+bool ReadOpenGLPicture(melonDS::NDS& nds, int scale, std::vector<melonDS::u8>& rgb);
+// a frame the player sees, with the game's plugin if it runs (--mix)
+void RunShownFrame(melonDS::RollbackNet::NetplayMachine& machine, const melonDS::RollbackNet::PlayerInput* inputs);
 int Online(const Options& opt);
 
 }

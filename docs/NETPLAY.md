@@ -400,7 +400,10 @@ have the channel module.
   [Speed](#speed) for what that costs.
 - **DS mode only**, with the software renderer and without the JIT for the
   session's consoles (the JIT and threaded rendering cannot be rolled back
-  exactly). The main window's renderer settings apply again afterwards.
+  exactly). With an OpenGL renderer in the video settings, the picture you
+  see is still drawn by it, upscaled and with the game's
+  [plugin](MELONMIX.md): a second renderer that only watches your console
+  (`GPU::SetMirror`). It needs a graphics card that keeps up, as offline.
 - **No DS Download Play, no Wi-Fi Connection, no GBA slot accessories, no
   microphone**: the session's consoles only reach each other.
 - **No relay**, except in a [friends' room](#playing-with-friends-without-a-server).
@@ -516,6 +519,10 @@ The changes to the core for this:
   with where the time goes); `online` plays a whole session between two
   processes, with `GGPO_NETWORK_DELAY` and `MELONDS_NETPLAY_LOSS` (percent)
   to add latency and packet loss.
+- `--opengl SCALE` (Linux) has the tool also draw the shown console with
+  OpenGL, as a match does, and `--mix` runs the game's plugin on it: the
+  state hash must stay what it is without them. `--mix-writes` lets the
+  plugin change the game, to see that the hash then differs.
 
 ### Wire formats
 

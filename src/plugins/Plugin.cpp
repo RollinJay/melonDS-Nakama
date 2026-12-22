@@ -81,7 +81,12 @@ void Plugin::loadLocalization() {
     if (LocalizationFilePath.empty())
         return;
 
-    NDSCart::CartCommon* cart = nds->GetNDSCart();
+    // this changes the ROM
+    melonDS::NDS* console = nds->writableConsole();
+    if (!console)
+        return;
+
+    NDSCart::CartCommon* cart = console->GetNDSCart();
     u8* rom = (u8*)cart->GetROM();
     u32 romLength = cart->GetROMLength();
 
@@ -391,7 +396,7 @@ bool Plugin::togglePause()
 
 bool Plugin::_superApplyHotkeyToInputMask(u32* InputMask, u32* HotkeyMask, u32* HotkeyPress)
 {
-    ramSearch(nds, *HotkeyPress);
+    ramSearch(nds.get(), *HotkeyPress);
 
     if (_IsUnskippableCutscene)
     {
@@ -450,7 +455,9 @@ bool Plugin::_superApplyHotkeyToInputMask(u32* InputMask, u32* HotkeyMask, u32* 
         *InputMask |= BTN_A | BTN_START | BTN_UP | BTN_DOWN;
     }
 
-    if (isPauseMenuGameScene()) {
+    // (online, where the plugin can't press the menu's buttons for the player, the
+    // game's own menu gets the input)
+    if (!Online && isPauseMenuGameScene()) {
         const u32 BTN_A    = (1 << 0);
         const u32 BTN_B    = (1 << 1);
         const u32 BTN_UP   = (1 << 6);
@@ -1317,7 +1324,7 @@ void Plugin::startBackgroundMusic(u16 bgmId, u8 bgmState) {
             u16 bgmResumeId = getMidiBgmToResumeId();
             _ResumeBackgroundMusicPosition = (bgmResumeId == _CurrentBackgroundMusic && bgmResumeId != BGM_INVALID_ID);
             _CurrentBgmIsStream = false;
-            auto muter = AudioUtils::SSEQMuter(nds, bgmId, getMidiSequenceAddress(bgmId), getMidiSequenceSize(bgmId));
+            auto muter = AudioUtils::SSEQMuter(nds.get(), bgmId, getMidiSequenceAddress(bgmId), getMidiSequenceSize(bgmId));
             if (bgmState == EMidiState::PrePlay) {
                 // "Safe" muting: the sequence was loaded but is not currently being read: it's safe to erase all the bytes
                 muter.muteSongSequence();
@@ -1575,6 +1582,29 @@ void Plugin::refreshGamePauseMenuOverlay()
     }
 }
 
+void Plugin::setOnline(bool online, melonDS::NDS* Nds)
+{
+    if (online && !Online)
+    {
+        // what was going on in the game played before the match
+        if (_ShowingGamePauseMenuOverlay)
+        {
+            _ShowingGamePauseMenuOverlay = false;
+            if (hideGamePauseMenuOverlay) hideGamePauseMenuOverlay();
+        }
+        _IsUnskippableCutscene = false;
+        _IsMobiCutsceneRunning = false;
+        _IsInEngineCutsceneRunning = false;
+        _IsReplacementCutsceneRunning = false;
+        _IsIngameOrReplacementCutsceneRunning = false;
+        _ReplacementCutsceneIsPaused = false;
+        _ShowingCutsceneSkipMenu = false;
+        _SkipDsCutscene = false;
+    }
+    Online = online;
+    setNds(Nds);
+}
+
 bool Plugin::refreshGameScene()
 {
     int newGameScene = detectGameScene();
@@ -1583,12 +1613,15 @@ bool Plugin::refreshGameScene()
 
     bool updated = setGameScene(newGameScene);
 
-    refreshGamePauseMenuOverlay();
+    if (!Online)
+    {
+        refreshGamePauseMenuOverlay();
 
-    refreshCutscene();
+        refreshCutscene();
 
-    refreshBackgroundMusic();
-    refreshStreamedMusic();
+        refreshBackgroundMusic();
+        refreshStreamedMusic();
+    }
 
     refreshMouseStatus();
 
@@ -1701,7 +1734,7 @@ void Plugin::errorLog(const char* format, ...) {
     }
 }
 
-void Plugin::ramSearch(melonDS::NDS* nds, u32 HotkeyPress) {
+void Plugin::ramSearch(GameAccess* nds, u32 HotkeyPress) {
 #if !RAM_SEARCH_ENABLED
     return;
 #endif
